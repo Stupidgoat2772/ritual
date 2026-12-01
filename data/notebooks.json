@@ -1,0 +1,24 @@
+[
+  {
+    "id": "inbox",
+    "title": "Inbox",
+    "description": "Unsorted notes, words, highlights, and study trails.",
+    "tags": [
+      "inbox"
+    ],
+    "createdAt": "2026-06-12T14:53:16Z"
+  },
+  {
+    "id": "test",
+    "title": "test",
+    "description": "test",
+    "tags": [],
+    "sources": [],
+    "notes": [],
+    "highlights": [],
+    "savedWords": [],
+    "flashcardGroups": [],
+    "createdAt": "2026-08-27T22:07:43Z",
+    "updatedAt": "2026-08-27T22:07:43Z"
+  }
+]

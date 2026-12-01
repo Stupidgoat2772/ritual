@@ -1,0 +1,2592 @@
+(() => {
+  "use strict";
+
+  // ── TOP-LEVEL ERROR TRAP ────────────────────────────────────
+  // Errors are captured into the dev pane (click the version chip), never
+  // painted onto the user-facing bar.
+  window.__noe_error = null;
+  window.onerror = function(msg, src, line, col, err) {
+    window.__noe_error = { msg, src, line, col, err };
+    window.__ritualCaptureError?.(`${msg} (line ${line})`);
+    console.error("[NOE ERROR]", msg, src, line, col, err);
+  };
+
+  // ── CONFIG ──────────────────────────────────────────────────
+  const params = new URLSearchParams(location.search);
+  const configuredApiBases = normalizeApiBases(window.RITUAL_API_BASES || window.RITUAL_API_BASE || "");
+  const isLocalHost = ["localhost", "127.0.0.1", "0.0.0.0"].includes(location.hostname);
+  const forceProducer = params.has("producer");
+  const forceClient = params.has("client");
+  const useVideoBg = params.has("video");
+  const storedApiBase = normalizeApiBase(localStorage.getItem("ritual.apiBase") || "");
+  const apiBaseCandidates = unique([
+    ...(storedApiBase ? [storedApiBase] : []),
+    ...configuredApiBases,
+    ...(isLocalHost || forceClient ? [""] : []),
+  ]);
+  let API_BASE = (forceProducer || (isLocalHost && !forceClient)) ? "" : (apiBaseCandidates[0] || "");
+  // Generation relay — streams chat/study with no serverless 300s wall.
+  // Override via window.RITUAL_RELAY_BASE (set in index.html) if it moves.
+  const RELAY_BASE = String(window.RITUAL_RELAY_BASE || "https://relay.45-76-62-73.sslip.io").trim().replace(/\/+$/, "");
+  const DAILY_QUERY_LIMIT = 6;
+  const FIXED_VISUAL = { id: "levi", name: "Levi", tendrils: 3, particles: 6, warmth: 0.15, shimmer: 0, streak: 0 };
+
+  // Anonymous user identity
+  function getUserId() {
+    let id = localStorage.getItem("ritual.userId");
+    if (!id) {
+      // crypto.randomUUID() requires secure context (HTTPS/localhost); fall back for LAN
+      const rid = (typeof crypto !== "undefined" && crypto.randomUUID) ? crypto.randomUUID() : ("xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => { const r = Math.random() * 16 | 0; return (c === "x" ? r : (r & 0x3 | 0x8)).toString(16); }));
+      id = "u-" + rid;
+      localStorage.setItem("ritual.userId", id);
+    }
+    return id;
+  }
+  const USER_ID = getUserId();
+
+  // ── APP STATE ───────────────────────────────────────────────
+  const app = {
+    bible: null, books: [], book: "John", chapter: "1",
+    drag: null, gyro: { x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: 0 },
+    audio: null, viz: null, seed: Math.random() * 1000, layers: makeLayers(),
+    online: true, status: null,
+    notebooks: [], flashcards: [], highlights: [], tags: [], quizzes: [],
+    quiz: null, quizIndex: 0, quizRevealed: false,
+    activeWord: null, bgProducerStarted: false,
+    // Chat state
+    chatMessages: [], chatLoading: false, leviMode: "free", freeTurns: 0,
+    // Notebook state
+    activeNotebook: null, activeEntryIdx: -1, entryDirty: false,
+    // Focus state
+    focus: { type: "scripture", data: null },
+  };
+
+  // ── FOCUS MANAGER ─────────────────────────────────────────
+  const focus = {
+    get current() { return app.focus; },
+    get type() { return app.focus.type; },
+    get data() { return app.focus.data; },
+
+    setFocus(type, data = null) {
+      const prev = app.focus.type;
+      app.focus = { type, data };
+      document.body.classList.remove("focus-scripture", "focus-study", "focus-notebook", "focus-coming-soon", "focus-levi", "focus-enrichment", "focus-studies");
+      document.body.classList.add(`focus-${type}`);
+      // Hide all focus content
+      document.querySelectorAll(".focus-content").forEach((el) => el.classList.remove("active"));
+      // Show target focus content
+      const target = document.getElementById(`focus-${type}`);
+      if (target) target.classList.add("active");
+      // Show/hide back button
+      const back = document.getElementById("focus-back");
+      if (back) {
+        if (type === "scripture" || type === "coming-soon" || type === "levi" || type === "enrichment" || type === "studies" || type === "study") {
+          back.classList.add("hidden");
+        } else {
+          back.classList.remove("hidden");
+          const labels = { study: "Scripture", notebook: "Scripture" };
+          back.innerHTML = `&larr; ${labels[type] || "Scripture"}`;
+        }
+      }
+      updateCenterTabs();
+
+      // Show/hide orbs based on focus type
+      const orbs = document.getElementById("orb-field");
+      if (orbs) orbs.classList.toggle("hidden", type !== "study");
+      // Brain gaze is local to the user-studies graph view: leaving closes it.
+      if (type !== "studies") {
+        document.body.classList.remove("gaze");
+        const gb = document.getElementById("brain-gaze");
+        if (gb) gb.textContent = "Look at the brain";
+      }
+      // Emit event for other modules
+      document.dispatchEvent(new CustomEvent("focuschange", { detail: { type, data, prev } }));
+    },
+
+    clearFocus() {
+      this.setFocus("scripture");
+    },
+
+    isScripture() { return app.focus.type === "scripture"; },
+    isStudy() { return app.focus.type === "study"; },
+    isNotebook() { return app.focus.type === "notebook"; },
+  };
+
+  function bindCenterTabs() {
+    const bar = document.getElementById("center-tabs");
+    if (!bar) return;
+    bar.querySelectorAll(".center-tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        const kind = tab.dataset.center;
+        if (kind === "scripture") focus.setFocus("scripture");
+        else if (kind === "notebook" || kind === "recall") focus.setFocus("coming-soon", kind);
+        else if (kind === "studies") { focus.setFocus("studies"); openStudiesGraph(); }
+        else if (kind === "levi") focus.setFocus("levi");
+        else if (kind === "enrichment") { focus.setFocus("enrichment"); loadInterlinearBible(); }
+        updateCenterTabs();
+      });
+    });
+    updateCenterTabs();
+  }
+
+  function updateCenterTabs() {
+    const bar = document.getElementById("center-tabs");
+    if (!bar) return;
+    const type = focus.type;
+    bar.querySelectorAll(".center-tab").forEach((tab) => {
+      const kind = tab.dataset.center;
+      let active = kind === type;
+      if (type === "coming-soon" && (kind === "notebook" || kind === "recall")) active = kind === focus.data;
+      if (type === "study" && kind === "studies") active = true;
+      tab.classList.toggle("active", active);
+    });
+  }
+
+  // ── CENTER INTERLINEAR BIBLE ───────────────────────────────
+  const INTERLINEAR_CACHE = {};
+  let ilbRef = null;
+  let ilbByVerse = {};
+
+  function interlinearBookChapter() {
+    let book = app.book, chapter = app.chapter;
+    if (!book && app.books.length) book = app.books[0];
+    if (!chapter) chapter = "1";
+    return { book, chapter };
+  }
+
+  async function loadInterlinearBible() {
+    const { book, chapter } = interlinearBookChapter();
+    const list = document.getElementById("ilb-list");
+    const refEl = document.getElementById("ilb-ref");
+    const status = document.getElementById("ilb-status");
+    if (!book || !chapter || !app.bible) return;
+    app.book = book; app.chapter = String(chapter);
+    ilbRef = { book, chapter };
+    if (refEl) refEl.textContent = `${book} ${chapter}`;
+    const verses = app.bible[book]?.[chapter];
+    if (!verses) { if (list) list.innerHTML = '<div class="levi-empty">Not available.</div>'; updateInterlinearNav(); return; }
+    const vnums = sortedNumberKeys(verses);
+    const last = vnums.length ? Number(vnums[vnums.length - 1]) : 1;
+    const cacheKey = `${book} ${chapter}`;
+    if (status) status.textContent = "loading…";
+    let data = INTERLINEAR_CACHE[cacheKey];
+    if (!data) {
+      try {
+        const res = await apiFetch(`/api/interlinear?book=${encodeURIComponent(book)}&chapter=${chapter}&last=${last}`);
+        if (res.ok) { data = await res.json(); INTERLINEAR_CACHE[cacheKey] = data; }
+        else data = { verses: [] };
+      } catch { data = { verses: [] }; }
+    }
+    if (status) status.textContent = "";
+    renderInterlinearBible(book, chapter, data?.verses || []);
+    updateInterlinearNav();
+  }
+
+  function renderInterlinearBible(book, chapter, leviVerses) {
+    const list = document.getElementById("ilb-list");
+    if (!list || !app.bible) return;
+    const verses = app.bible[book][chapter];
+    const byVerse = {};
+    (leviVerses || []).forEach((v) => { byVerse[v.verse] = v; });
+    ilbByVerse = byVerse;
+    let h = "";
+    sortedNumberKeys(verses).forEach((vn) => {
+      const kjv = verses[vn] || "";
+      const lv = byVerse[vn];
+      const words = lv?.words || [];
+      const dir = lv?.lang === "grc" ? "ltr" : "rtl";
+      h += `<div class="ilb-verse">`;
+      h += `<div class="ilb-meta"><span class="ilb-vnum">${esc(String(vn))}</span><span class="ilb-kjv" dir="ltr">${esc(kjv)}</span><button type="button" class="ilb-ask" data-ask-verse="${vn}">Ask Levi</button></div>`;
+      if (words.length) {
+        h += `<div class="ilb-words" dir="${dir}">`;
+        words.forEach((w, wi) => {
+          const sn = w.strongs || "", gl = w.gloss || "", xl = w.translit || "", sf = w.surface || "";
+          h += `<button type="button" class="ilb-word" data-verse="${vn}" data-word="${wi}" title="${esc(gl || sn)}">` +
+               `<span class="ilb-surface">${esc(sf)}</span>` +
+               (xl ? `<span class="ilb-translit">${esc(xl)}</span>` : "") +
+               (gl ? `<span class="ilb-gloss">${esc(gl)}</span>` : "") +
+               (sn ? `<span class="ilb-strongs">${esc(sn)}</span>` : "") +
+               `</button>`;
+        });
+        h += `</div><div class="ilb-word-detail" id="ilb-detail-${vn}" hidden></div>`;
+      }
+      h += `</div>`;
+    });
+    list.innerHTML = h;
+    list.querySelectorAll(".ilb-word").forEach((btn) => {
+      btn.addEventListener("click", () => toggleInterlinearWord(btn, byVerse));
+    });
+    list.querySelectorAll("[data-ask-verse]").forEach((b) => {
+      b.addEventListener("click", () => askIlbVerse(b.dataset.askVerse));
+    });
+  }
+
+  function toggleInterlinearWord(btn, byVerse) {
+    const vn = btn.dataset.verse, wi = Number(btn.dataset.word);
+    const word = byVerse[vn]?.words?.[wi];
+    const detail = document.getElementById(`ilb-detail-${vn}`);
+    if (!detail) return;
+    const wasOpen = !detail.hidden && detail.dataset.active === String(wi);
+    document.querySelectorAll(".ilb-word-detail").forEach((d) => { d.hidden = true; d.dataset.active = ""; });
+    document.querySelectorAll(".ilb-word.active").forEach((e) => e.classList.remove("active"));
+    if (wasOpen) { detail.hidden = true; return; }
+    if (!word) return;
+    btn.classList.add("active");
+    detail.dataset.active = String(wi);
+    const sn = word.strongs || "", sf = word.surface || "", xl = word.translit || "", gl = word.gloss || "", dft = word.def || "", dom = (word.domains || []).join(", ");
+    let html = `<div class="ilb-wd-head"><span class="ilb-wd-surface">${esc(sf)}</span>` +
+      (xl ? `<span class="ilb-wd-translit">${esc(xl)}</span>` : "") +
+      (sn ? `<span class="ilb-wd-strongs">${esc(sn)}</span>` : "") + `</div>`;
+    if (gl) html += `<div class="ilb-wd-gloss">${esc(gl)}</div>`;
+    if (dft) html += `<div class="ilb-wd-def">${esc(cleanDef(dft))}</div>`;
+    if (dom) html += `<div class="ilb-wd-domains">${esc(dom)}</div>`;
+    html += `<div class="ilb-wd-actions"><button type="button" class="ilb-wd-ask" data-ask-word-verse="${vn}" data-ask-word="${wi}">Ask Levi about this word</button></div>`;
+    detail.innerHTML = html;
+    detail.hidden = false;
+    detail.querySelector(".ilb-wd-ask")?.addEventListener("click", () => askIlbWord(vn, wi));
+  }
+
+  function moveInterlinearChapter(dir) {
+    const t = getAdjacentChapter(dir);
+    if (!t) return;
+    app.book = t.book; app.chapter = String(t.chapter);
+    openReaderChapter(t.chapter);   // keep the scripture reader in sync
+    loadInterlinearBible();
+  }
+
+  function updateInterlinearNav() {
+    const p = document.getElementById("ilb-prev"), n = document.getElementById("ilb-next");
+    if (!p || !n) return;
+    p.disabled = !getAdjacentChapter(-1); n.disabled = !getAdjacentChapter(1);
+  }
+
+  function askIlbVerse(vn) {
+    const book = ilbRef?.book, chapter = ilbRef?.chapter;
+    if (!book || !chapter || !app.bible[book]?.[chapter]?.[vn]) return;
+    const ref = `${book} ${chapter}:${vn}`, text = app.bible[book][chapter][vn];
+    askLeviStream({ endpoint: "/verse", payload: { ref, text, mode: app.leviMode }, title: ref, sub: text.slice(0, 110) });
+  }
+
+  function askIlbWord(vn, wi) {
+    const w = ilbByVerse[vn]?.words?.[wi];
+    if (!w) return;
+    const ref = ilbRef ? `${ilbRef.book} ${ilbRef.chapter}:${vn}` : "";
+    askLeviStream({
+      endpoint: "/word",
+      payload: { surface: w.surface, translit: w.translit, strongs: w.strongs, gloss: w.gloss, definition: w.def, morph: w.morph, domains: w.domains || [], ref, mode: app.leviMode },
+      title: `${w.surface || w.strongs} · ${ref}`,
+      sub: `${w.gloss || ""}${w.strongs ? " — " + w.strongs : ""}`,
+    });
+  }
+
+  async function askLeviStream({ endpoint, payload, title, sub }) {
+    if (!app.online) { toast("Levi offline."); return; }
+    const answer = document.getElementById("ilb-answer");
+    const titleEl = document.getElementById("ilb-answer-title");
+    const subtitleEl = document.getElementById("ilb-answer-subtitle");
+    const status = document.getElementById("ilb-answer-status");
+    const body = document.getElementById("ilb-answer-body");
+    if (!answer || !body) return;
+    answer.classList.remove("hidden");
+    if (titleEl) titleEl.textContent = title || "Levi";
+    if (subtitleEl) subtitleEl.textContent = sub || "";
+    if (status) status.textContent = "Levi is studying…";
+    body.innerHTML = "";
+    try {
+      const res = await relayFetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      if (res.status === 503) { app.online = false; if (status) status.textContent = "Levi offline."; toast("Levi offline."); return; }
+      if (!res.ok) { const e = await res.json().catch(() => ({})); if (status) status.textContent = e.error || `failed (${res.status})`; return; }
+      if (status) status.textContent = "";
+      const reader = res.body.getReader(); const dec = new TextDecoder(); let md = "";
+      for (;;) { const { done, value } = await reader.read(); if (done) break; md += dec.decode(value, { stream: true }); body.innerHTML = renderMarkdownWithStudyCards(md); }
+      hydrateStudyCards(body);
+    } catch { if (status) status.textContent = "connection failed"; }
+  }
+
+  function closeIlbAnswer() {
+    const answer = document.getElementById("ilb-answer");
+    if (answer) answer.classList.add("hidden");
+  }
+
+  function bindInterlinear() {
+    document.getElementById("ilb-prev")?.addEventListener("click", () => moveInterlinearChapter(-1));
+    document.getElementById("ilb-next")?.addEventListener("click", () => moveInterlinearChapter(1));
+    document.getElementById("ilb-answer-close")?.addEventListener("click", closeIlbAnswer);
+  }
+
+  // ── STUDIES GRAPH (center Studies tab — studies as light blobs, shared
+  //    verses as threads, obsidian-graph style) ─────────────────────────
+  const STUDY_CONTENT_CACHE = {};
+  const STUDY_REF_CACHE_LS = "ritual.studyRefs.v1";   // per-study verse refs, persisted
+  const studiesGraph = { nodes: [], edges: [], sig: "", hover: null, time: 0, raf: null, drag: null, view: { scale: 0, ox: 0, oy: 0, w: 0, h: 0 } };
+
+  function truncateGraph(s, n) { s = s || ""; return s.length > n ? s.slice(0, n) + "…" : s; }
+
+  function extractVerseRefs(md) {
+    if (!app.books.length || !md) return [];
+    const books = [...app.books].sort((a, b) => b.length - a.length).map((b) => b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const pat = new RegExp(`\\b(${books.join("|")})\\s+(\\d{1,3}):(\\d{1,3})`, "gi");
+    const refs = new Set(); let m;
+    while ((m = pat.exec(md)) !== null) { refs.add(`${m[1].toLowerCase()} ${m[2]}:${m[3]}`); if (refs.size >= 400) break; }
+    return [...refs];
+  }
+
+  function loadStudyRefsCache() {
+    try {
+      const d = JSON.parse(localStorage.getItem(STUDY_REF_CACHE_LS) || "null");
+      return (d && typeof d === "object") ? d : {};
+    } catch { return {}; }
+  }
+
+  function buildStudiesGraph(sig, items) {
+    const nodes = items.map((d) => ({ id: d.meta.id, meta: d.meta, refs: d.refs, x: 0, y: 0, vx: 0, vy: 0, r: 0, sx: 0, sy: 0 }));
+    const byRef = {};
+    nodes.forEach((n) => n.refs.forEach((r) => { (byRef[r] = byRef[r] || []).push(n); }));
+    const edgeW = new Map();
+    for (const r in byRef) {
+      const arr = byRef[r];
+      for (let i = 0; i < arr.length; i++) for (let j = i + 1; j < arr.length; j++) {
+        const a = arr[i], b = arr[j], k = a.id < b.id ? a.id + "|" + b.id : b.id + "|" + a.id;
+        edgeW.set(k, (edgeW.get(k) || 0) + 1);
+      }
+    }
+    const byId = {}; nodes.forEach((n) => { byId[n.id] = n; });
+    const edges = [...edgeW.entries()].map(([k, w]) => { const [a, b] = k.split("|"); return { a: byId[a], b: byId[b], w }; });
+    nodes.forEach((n) => { n.links = 0; });
+    edges.forEach((e) => { e.a.links += 1; e.b.links += 1; });
+    nodes.forEach((n) => { n.ps = 0.02 + Math.random() * 0.03; n.ph = Math.random() * Math.PI * 2; });
+    studiesGraph.nodes = nodes; studiesGraph.edges = edges; studiesGraph.sig = sig; studiesGraph.hover = null;
+    studiesGraph.view.scale = 0; // force a fresh fit
+    prelayoutStudiesGraph();
+  }
+
+  async function openStudiesGraph() {
+    const canvas = document.getElementById("studies-canvas"); if (!canvas) return;
+    // studies.list loads at init; only re-fetch when we don't have it yet, so
+    // re-opening the tab never waits on the network.
+    if (!(studies.list && studies.list.length)) await loadStudies();
+    const metas = studies.list || [];
+    const sig = metas.map((s) => s.id).join("|");
+    // Same session, same list: straight to the cached in-memory graph.
+    if (sig === studiesGraph.sig && studiesGraph.nodes.length) { startStudiesAnimation(); return; }
+    // …otherwise refetch ONLY the studies whose verse refs aren't already
+    // cached (in memory or persisted), then rebuild + persist for next time.
+    const refCache = loadStudyRefsCache();
+    const missing = metas.filter((m) => STUDY_CONTENT_CACHE[m.id] == null && !refCache[m.id]);
+    if (missing.length) {
+      await Promise.all(missing.map(async (s) => {
+        try { const r = await apiFetch(`/api/study/${s.id}`); STUDY_CONTENT_CACHE[s.id] = r.ok ? await r.text() : ""; } catch { STUDY_CONTENT_CACHE[s.id] = ""; }
+      }));
+    }
+    const refsById = {};
+    metas.forEach((m) => {
+      refsById[m.id] = refCache[m.id]
+        ? { meta: m, refs: refCache[m.id].refs || [] }
+        : { meta: m, refs: extractVerseRefs(STUDY_CONTENT_CACHE[m.id] || "") };
+    });
+    try { localStorage.setItem(STUDY_REF_CACHE_LS, JSON.stringify(refsById)); } catch {}
+    buildStudiesGraph(sig, Object.values(refsById));
+    updateStudiesGraphMeta();
+    startStudiesAnimation();
+  }
+
+  function prelayoutStudiesGraph() {
+    // Settle with the SAME constants the live loop runs, so the graph starts
+    // at its animation equilibrium and nothing lurches when the loop takes over.
+    const { nodes, edges } = studiesGraph;
+    const n = nodes.length; if (!n) return;
+    nodes.forEach((nd, i) => {
+      const a = (i / n) * Math.PI * 2;
+      nd.x = Math.cos(a) * 130 + (Math.random() - 0.5) * 24;
+      nd.y = Math.sin(a) * 130 + (Math.random() - 0.5) * 24;
+      nd.vx = 0; nd.vy = 0;
+    });
+    for (let it = 0; it < 800; it++) {
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+        let dx = nodes[i].x - nodes[j].x, dy = nodes[i].y - nodes[j].y;
+        let d2 = dx * dx + dy * dy; if (d2 < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d2 = dx * dx + dy * dy; }
+        const d = Math.sqrt(d2), f = 660 / d2, fx = (dx / d) * f, fy = (dy / d) * f;
+        nodes[i].vx += fx; nodes[i].vy += fy; nodes[j].vx -= fx; nodes[j].vy -= fy;
+      }
+      for (const e of edges) {
+        const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y, d = Math.sqrt(dx * dx + dy * dy) || 1;
+        const f = (d - 120) * 0.004 * e.w, fx = (dx / d) * f, fy = (dy / d) * f;
+        e.a.vx += fx; e.a.vy += fy; e.b.vx -= fx; e.b.vy -= fy;
+      }
+      for (const nd of nodes) {
+        nd.vx = (nd.vx - nd.x * 0.006) * 0.92;
+        nd.vy = (nd.vy - nd.y * 0.006) * 0.92;
+        nd.x += nd.vx; nd.y += nd.vy;
+      }
+    }
+  }
+
+  function tickStudiesGraph() {
+    const { nodes, edges } = studiesGraph;
+    const n = nodes.length; if (!n) return;
+    studiesGraph.time += 1;
+    const repX = new Array(n).fill(0), repY = new Array(n).fill(0);
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      let dx = nodes[i].x - nodes[j].x, dy = nodes[i].y - nodes[j].y;
+      let d2 = dx * dx + dy * dy; if (d2 < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d2 = dx * dx + dy * dy; }
+      const d = Math.sqrt(d2), f = 660 / d2, fx = (dx / d) * f, fy = (dy / d) * f;
+      repX[i] += fx; repY[i] += fy; repX[j] -= fx; repY[j] -= fy;
+    }
+    for (const e of edges) {
+      const dx = e.b.x - e.a.x, dy = e.b.y - e.a.y, d = Math.sqrt(dx * dx + dy * dy) || 1;
+      const f = (d - 120) * 0.004 * e.w, fx = (dx / d) * f, fy = (dy / d) * f;
+      e.a.vx += fx; e.a.vy += fy; e.b.vx -= fx; e.b.vy -= fy;
+    }
+    for (let i = 0; i < n; i++) {
+      const nd = nodes[i];
+      if (studiesGraph.drag === nd) { nd.vx = 0; nd.vy = 0; continue; }
+      // Unattached embers: the ONLY difference is the close-range repulsion
+      // kick gets capped so they can't slingshot through the cluster. The
+      // centering, drift, and damping below are identical for every node.
+      const rm = Math.hypot(repX[i], repY[i]);
+      if (nd.links === 0 && rm > 0.9) { nd.vx += repX[i] * (0.9 / rm); nd.vy += repY[i] * (0.9 / rm); }
+      else { nd.vx += repX[i]; nd.vy += repY[i]; }
+      nd.vx += (Math.random() - 0.5) * 0.06;
+      nd.vy += (Math.random() - 0.5) * 0.06;
+      nd.vx = (nd.vx - nd.x * 0.006) * 0.92;
+      nd.vy = (nd.vy - nd.y * 0.006) * 0.92;
+      nd.x += nd.vx; nd.y += nd.vy;
+    }
+  }
+
+  function startStudiesAnimation() {
+    if (studiesGraph.raf) return;
+    const loop = () => {
+      tickStudiesGraph();
+      renderStudiesGraph();
+      if (focus.type === "studies") { studiesGraph.raf = requestAnimationFrame(loop); }
+      else { studiesGraph.raf = null; hideStudiesTip(); }
+    };
+    studiesGraph.raf = requestAnimationFrame(loop);
+  }
+
+  function studiesTipHtml(n) {
+    const t = document.getElementById("studies-tip-title"), m = document.getElementById("studies-tip-meta");
+    if (t) t.textContent = n.meta.title || n.meta.id;
+    if (m) {
+      const parts = [];
+      if (n.meta.date) parts.push("Written " + n.meta.date);
+      parts.push(n.refs.length + " verses");
+      if (n.meta.query) parts.push(n.meta.query);
+      m.textContent = parts.join(" · ");
+    }
+  }
+
+  function positionStudiesTip(n) {
+    const tip = document.getElementById("studies-tip"); if (!tip) return;
+    const body = tip.parentElement; if (!body) return;
+    tip.classList.remove("hidden");
+    const bw = body.clientWidth, bh = body.clientHeight;
+    let x = n.sx, y = n.sy - n.cr * 1.7 - tip.offsetHeight - 12;
+    if (y < 8) y = n.sy + n.cr * 1.7 + 12;
+    const halfW = tip.offsetWidth / 2;
+    if (x - halfW < 8) x = 8 + halfW;
+    if (x + halfW > bw - 8) x = bw - 8 - halfW;
+    tip.style.left = x + "px";
+    tip.style.top = y + "px";
+    tip.style.transform = "translateX(-50%)";
+  }
+
+  function hideStudiesTip() {
+    const tip = document.getElementById("studies-tip");
+    if (tip) tip.classList.add("hidden");
+  }
+
+  function sizeStudiesCanvas() {
+    const canvas = document.getElementById("studies-canvas"); if (!canvas) return null;
+    const wrap = canvas.parentElement; if (!wrap) return null;
+    const dpr = window.devicePixelRatio || 1;
+    const w = wrap.clientWidth, h = wrap.clientHeight;
+    canvas.width = Math.max(1, Math.floor(w * dpr));
+    canvas.height = Math.max(1, Math.floor(h * dpr));
+    canvas.style.width = w + "px"; canvas.style.height = h + "px";
+    return { w, h, dpr };
+  }
+
+  function renderStudiesGraph() {
+    const canvas = document.getElementById("studies-canvas"); if (!canvas) return;
+    const sz = sizeStudiesCanvas(); if (!sz || !sz.w || !sz.h) return;
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(sz.dpr, 0, 0, sz.dpr, 0, 0);
+    ctx.clearRect(0, 0, sz.w, sz.h);
+    const { nodes, edges } = studiesGraph;
+    const empty = document.getElementById("studies-graph-empty");
+    if (empty) empty.classList.toggle("hidden", nodes.length > 0);
+    if (!nodes.length) { hideStudiesTip(); updateStudiesGraphMeta(); return; }
+    // fit once per canvas size so embers drift inside a stable frame (no zoom jitter)
+    const v = studiesGraph.view;
+    if (!v.scale || v.w !== sz.w || v.h !== sz.h) {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      nodes.forEach((n) => { minX = Math.min(minX, n.x); minY = Math.min(minY, n.y); maxX = Math.max(maxX, n.x); maxY = Math.max(maxY, n.y); });
+      const pad = 100;
+      const spanX = maxX - minX, spanY = maxY - minY;
+      // Zoom cap: a handful of studies stays a cozy centered cluster instead
+      // of being stretched to the screen edges. Centering uses the ACTUAL
+      // bounds so the cluster sits truly centered, never biased up-left.
+      const maxScale = Math.min((sz.w - pad * 2) / 560, (sz.h - pad * 2) / 420);
+      v.scale = Math.min((sz.w - pad * 2) / Math.max(spanX, 1), (sz.h - pad * 2) / Math.max(spanY, 1), maxScale);
+      v.ox = (sz.w - spanX * v.scale) / 2 - minX * v.scale;
+      v.oy = (sz.h - spanY * v.scale) / 2 - minY * v.scale;
+      v.w = sz.w; v.h = sz.h;
+    }
+    nodes.forEach((n) => { n.sx = n.x * v.scale + v.ox; n.sy = n.y * v.scale + v.oy; n.cr = 7 + Math.min(n.refs.length, 28) * 0.32; });
+    // faint shared-verse threads
+    for (const e of edges) {
+      const a = e.a, b = e.b;
+      ctx.strokeStyle = `rgba(150, 170, 210, ${Math.min(0.06 + e.w * 0.03, 0.3).toFixed(3)})`;
+      ctx.lineWidth = Math.min(0.4 + e.w * 0.25, 1.4);
+      ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
+    }
+    // floating embers — subtle pulse, restrained glow, no labels (hover card instead)
+    const t = studiesGraph.time;
+    for (const n of nodes) {
+      const pulse = 1 + 0.08 * Math.sin(t * n.ps + n.ph);
+      const cr = n.cr * pulse;
+      const hover = n === studiesGraph.hover;
+      const haloR = cr * (hover ? 2.1 : 1.6);
+      const g = ctx.createRadialGradient(n.sx, n.sy, 0, n.sx, n.sy, haloR);
+      g.addColorStop(0, "rgba(255, 236, 196, 0.85)");
+      g.addColorStop(0.4, "rgba(255, 176, 82, 0.32)");
+      g.addColorStop(1, "rgba(255, 160, 70, 0)");
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(n.sx, n.sy, haloR, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = hover ? "rgba(255, 246, 224, 0.98)" : "rgba(255, 228, 188, 0.9)";
+      ctx.beginPath(); ctx.arc(n.sx, n.sy, cr * 0.42, 0, Math.PI * 2); ctx.fill();
+    }
+    if (studiesGraph.hover) positionStudiesTip(studiesGraph.hover);
+  }
+
+  function updateStudiesGraphMeta() {
+    const el = document.getElementById("studies-graph-meta"); if (!el) return;
+    const n = studiesGraph.nodes.length, e = studiesGraph.edges.length;
+    const refs = new Set(); studiesGraph.nodes.forEach((nd) => nd.refs.forEach((r) => refs.add(r)));
+    el.textContent = n ? `${n} studies · ${e} threads · ${refs.size} verses` : "";
+  }
+
+  function studiesGraphPick(px, py) {
+    for (const n of studiesGraph.nodes) {
+      const dx = px - n.sx, dy = py - n.sy;
+      const rr = Math.max(n.cr * 2.2, 14);
+      if (dx * dx + dy * dy <= rr * rr) return n;
+    }
+    return null;
+  }
+
+  function bindStudiesGraph() {
+    const canvas = document.getElementById("studies-canvas"); if (!canvas) return;
+    canvas.addEventListener("pointermove", (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left, py = e.clientY - rect.top;
+      if (studiesGraph.drag) {
+        const { scale, ox, oy } = studiesGraph.view;
+        studiesGraph.drag.x = (px - ox) / scale;
+        studiesGraph.drag.y = (py - oy) / scale;
+        if (Math.hypot(px - studiesGraph.drag._sx, py - studiesGraph.drag._sy) > 4) studiesGraph.drag.moved = true;
+        return;
+      }
+      const n = studiesGraphPick(px, py);
+      if (n !== studiesGraph.hover) {
+        studiesGraph.hover = n;
+        canvas.style.cursor = n ? "grab" : "default";
+        if (n) studiesTipHtml(n); else hideStudiesTip();
+      }
+    });
+    canvas.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      const rect = canvas.getBoundingClientRect();
+      const n = studiesGraphPick(e.clientX - rect.left, e.clientY - rect.top);
+      if (!n) return;
+      n.moved = false;
+      n._sx = e.clientX - rect.left; n._sy = e.clientY - rect.top;
+      studiesGraph.drag = n;
+      canvas.style.cursor = "grabbing";
+      try { canvas.setPointerCapture(e.pointerId); } catch {}
+    });
+    canvas.addEventListener("pointerup", () => {
+      const d = studiesGraph.drag;
+      studiesGraph.drag = null;
+      canvas.style.cursor = "grab";
+      if (d && !d.moved) openStudy(d.meta);
+    });
+    canvas.addEventListener("mouseleave", () => { studiesGraph.hover = null; hideStudiesTip(); });
+    window.addEventListener("resize", () => { if (focus.type === "studies") renderStudiesGraph(); });
+  }
+
+  // ── FEEDBACK ────────────────────────────────────────────────
+  function bindFeedback() {
+    const btn = document.getElementById("feedback-button");
+    const modal = document.getElementById("feedback-modal");
+    const close = document.getElementById("feedback-close");
+    const send = document.getElementById("feedback-send");
+    if (btn && modal) {
+      btn.addEventListener("click", () => { modal.classList.remove("hidden"); document.getElementById("feedback-message")?.focus(); });
+      close?.addEventListener("click", () => modal.classList.add("hidden"));
+      modal.addEventListener("click", (e) => { if (e.target === modal) modal.classList.add("hidden"); });
+    }
+    send?.addEventListener("click", submitFeedback);
+  }
+
+  async function submitFeedback() {
+    const message = document.getElementById("feedback-message")?.value?.trim();
+    const email = document.getElementById("feedback-email")?.value?.trim();
+    const status = document.getElementById("feedback-status");
+    const send = document.getElementById("feedback-send");
+    if (!message) { if (status) { status.textContent = "Write something first."; status.className = "feedback-status error"; } return; }
+    if (send) send.disabled = true;
+    if (status) { status.textContent = "Sending…"; status.className = "feedback-status"; }
+    try {
+      const res = await apiFetch("/api/feedback", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message, email, kind: "feedback" }) });
+      if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || "Failed"); }
+      if (status) { status.textContent = "Received — thank you."; status.className = "feedback-status ok"; }
+      document.getElementById("feedback-message").value = "";
+      document.getElementById("feedback-email").value = "";
+      setTimeout(() => document.getElementById("feedback-modal")?.classList.add("hidden"), 900);
+    } catch (e) {
+      if (status) { status.textContent = e.message || "Could not send."; status.className = "feedback-status error"; }
+    } finally { if (send) send.disabled = false; }
+  }
+
+  const ALIASES = {
+    "genesis":"Genesis","gen":"Genesis","ge":"Genesis","gn":"Genesis",
+    "exodus":"Exodus","ex":"Exodus","exod":"Exodus",
+    "leviticus":"Leviticus","lev":"Leviticus","le":"Leviticus",
+    "numbers":"Numbers","num":"Numbers","nu":"Numbers","nm":"Numbers",
+    "deuteronomy":"Deuteronomy","deut":"Deuteronomy","de":"Deuteronomy","dt":"Deuteronomy",
+    "joshua":"Joshua","josh":"Joshua","jos":"Joshua",
+    "judges":"Judges","judg":"Judges","jdg":"Judges",
+    "ruth":"Ruth","ru":"Ruth","rth":"Ruth",
+    "1 samuel":"1 Samuel","1samuel":"1 Samuel","1sam":"1 Samuel","1sa":"1 Samuel",
+    "2 samuel":"2 Samuel","2samuel":"2 Samuel","2sam":"2 Samuel","2sa":"2 Samuel",
+    "1 kings":"1 Kings","1kings":"1 Kings","1ki":"1 Kings","1kgs":"1 Kings",
+    "2 kings":"2 Kings","2kings":"2 Kings","2ki":"2 Kings","2kgs":"2 Kings",
+    "1 chronicles":"1 Chronicles","1chronicles":"1 Chronicles","1chr":"1 Chronicles","1ch":"1 Chronicles",
+    "2 chronicles":"2 Chronicles","2chronicles":"2 Chronicles","2chr":"2 Chronicles","2ch":"2 Chronicles",
+    "ezra":"Ezra","ezr":"Ezra",
+    "nehemiah":"Nehemiah","neh":"Nehemiah","ne":"Nehemiah",
+    "esther":"Esther","est":"Esther","es":"Esther",
+    "job":"Job","jb":"Job",
+    "psalms":"Psalms","psalm":"Psalms","ps":"Psalms","psa":"Psalms",
+    "proverbs":"Proverbs","prov":"Proverbs","pro":"Proverbs","pr":"Proverbs",
+    "ecclesiastes":"Ecclesiastes","ecc":"Ecclesiastes","eccl":"Ecclesiastes",
+    "song of solomon":"Song of Solomon","song":"Song of Solomon","sos":"Song of Solomon","ss":"Song of Solomon",
+    "isaiah":"Isaiah","isa":"Isaiah",
+    "jeremiah":"Jeremiah","jer":"Jeremiah",
+    "lamentations":"Lamentations","lam":"Lamentations","la":"Lamentations",
+    "ezekiel":"Ezekiel","ezek":"Ezekiel","eze":"Ezekiel",
+    "daniel":"Daniel","dan":"Daniel","da":"Daniel",
+    "hosea":"Hosea","hos":"Hosea",
+    "joel":"Joel","joe":"Joel","jl":"Joel",
+    "amos":"Amos","am":"Amos",
+    "obadiah":"Obadiah","obad":"Obadiah","ob":"Obadiah",
+    "jonah":"Jonah","jon":"Jonah",
+    "micah":"Micah","mic":"Micah",
+    "nahum":"Nahum","nah":"Nahum","na":"Nahum",
+    "habakkuk":"Habakkuk","hab":"Habakkuk",
+    "zephaniah":"Zephaniah","zeph":"Zephaniah","zep":"Zephaniah",
+    "haggai":"Haggai","hag":"Haggai",
+    "zechariah":"Zechariah","zech":"Zechariah","zec":"Zechariah",
+    "malachi":"Malachi","mal":"Malachi",
+    "matthew":"Matthew","matt":"Matthew","mat":"Matthew","mt":"Matthew",
+    "mark":"Mark","mk":"Mark","mr":"Mark",
+    "luke":"Luke","lk":"Luke","lu":"Luke",
+    "john":"John","jn":"John","joh":"John",
+    "acts":"Acts","act":"Acts","ac":"Acts",
+    "romans":"Romans","rom":"Romans","ro":"Romans",
+    "1 corinthians":"1 Corinthians","1corinthians":"1 Corinthians","1cor":"1 Corinthians","1co":"1 Corinthians",
+    "2 corinthians":"2 Corinthians","2corinthians":"2 Corinthians","2cor":"2 Corinthians","2co":"2 Corinthians",
+    "galatians":"Galatians","gal":"Galatians","ga":"Galatians",
+    "ephesians":"Ephesians","eph":"Ephesians",
+    "philippians":"Philippians","phil":"Philippians","php":"Philippians",
+    "colossians":"Colossians","col":"Colossians",
+    "1 thessalonians":"1 Thessalonians","1thessalonians":"1 Thessalonians","1thess":"1 Thessalonians","1th":"1 Thessalonians",
+    "2 thessalonians":"2 Thessalonians","2thessalonians":"2 Thessalonians","2thess":"2 Thessalonians","2th":"2 Thessalonians",
+    "1 timothy":"1 Timothy","1timothy":"1 Timothy","1tim":"1 Timothy","1ti":"1 Timothy",
+    "2 timothy":"2 Timothy","2timothy":"2 Timothy","2tim":"2 Timothy","2ti":"2 Timothy",
+    "titus":"Titus","tit":"Titus",
+    "philemon":"Philemon","phm":"Philemon","philem":"Philemon",
+    "hebrews":"Hebrews","heb":"Hebrews",
+    "james":"James","jas":"James","jm":"James",
+    "1 peter":"1 Peter","1peter":"1 Peter","1pet":"1 Peter","1pe":"1 Peter",
+    "2 peter":"2 Peter","2peter":"2 Peter","2pet":"2 Peter","2pe":"2 Peter",
+    "1 john":"1 John","1john":"1 John","1jn":"1 John",
+    "2 john":"2 John","2john":"2 John","2jn":"2 John",
+    "3 john":"3 John","3john":"3 John","3jn":"3 John",
+    "jude":"Jude","jud":"Jude",
+    "revelation":"Revelation","rev":"Revelation","re":"Revelation",
+  };
+
+  // ── INIT ────────────────────────────────────────────────────
+  // "Look at the brain" — one click clears the room for the 3D brain,
+  // another click (the hint changes) brings the normal view back.
+  document.addEventListener("DOMContentLoaded", () => {
+    const btn = document.getElementById("brain-gaze");
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+      const on = document.body.classList.toggle("gaze");
+      btn.textContent = on ? "Back to normal" : "Look at the brain";
+    });
+  });
+  document.addEventListener("DOMContentLoaded", () => { try { init(); } catch(e) { document.body.innerHTML = `<pre style="color:red;padding:20px;white-space:pre-wrap">${e.stack}</pre>`; console.error(e); } });
+  // (first-gesture hooks go here when audio/viz features return)
+  const isProducer = !API_BASE;
+
+  function init() {
+    clearOldRitualCaches();
+    document.body.classList.toggle("video-bg", useVideoBg);
+    document.body.classList.toggle("shader-bg", !useVideoBg);
+    if (useVideoBg) startVideoBackground();
+    else if (isProducer) { startWebGL(); startBgProducer(); }
+    else startBgConsumer();
+    renderReaderShell();
+    bindPanelTabs();
+    bindPanelToggle();
+    bindFocusBack();
+    bindFocusMoveButtons();
+    bindLeviChat();
+    bindEnrichToggle();
+    bindHighlightBar();
+    bindCenterTabs();
+    bindInterlinear();
+    bindStudiesGraph();
+    bindFeedback();
+    renderUsage();
+    bindNotebookEditor();
+    bindRecallSubtabs();
+    bindRecallCardForm();
+    checkStatus();
+    loadStudies();
+    loadStudyStores();
+    bindQueryBar();
+    bindStudyNotes();
+    renderPanelReader();
+    app.bible = window.RITUAL_KJV || fetch("kjv.json").then((r) => r.json());
+    if (app.bible instanceof Promise) {
+      app.bible.then((b) => { app.bible = b; app.books = Object.keys(b); showBooks(); renderPanelReaderBooks(); }).catch(() => {});
+    } else {
+      app.books = Object.keys(app.bible);
+      showBooks();
+      renderPanelReaderBooks();
+    }
+    registerServiceWorker();
+    // Set initial focus
+    focus.setFocus("scripture");
+  }
+
+  function clearOldRitualCaches() {
+    if (!("caches" in window)) return;
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith("ritual-web-") && k !== "ritual-web-v12").map((k) => caches.delete(k)))).catch(() => {});
+  }
+
+  // ── API HELPERS ─────────────────────────────────────────────
+  function normalizeApiBases(v) {
+    if (Array.isArray(v)) return v.map(normalizeApiBase).filter(Boolean);
+    return String(v || "").split(",").map(normalizeApiBase).filter(Boolean);
+  }
+  function normalizeApiBase(v) { return String(v || "").trim().replace(/\/+$/, ""); }
+  function unique(items) { return [...new Set(items)]; }
+  function apiUrl(path, base) { return `${base || API_BASE}${path}`; }
+
+  async function apiFetch(path, options) {
+    const candidates = unique([API_BASE, ...apiBaseCandidates]);
+    let lastErr = null;
+    for (const base of candidates) {
+      try {
+        const headers = { ...(options?.headers || {}), "X-User-Id": USER_ID };
+        if (window.RitualAuth && window.RitualAuth.token()) {
+          headers.Authorization = "Bearer " + window.RitualAuth.token();
+        }
+        const res = await fetch(apiUrl(path, base), { ...options, headers });
+        if (res.status === 404 && base !== candidates[candidates.length - 1]) continue;
+        if (base !== API_BASE) { API_BASE = base; if (base) localStorage.setItem("ritual.apiBase", base); }
+        return res;
+      } catch (e) { lastErr = e; }
+    }
+    throw lastErr || new Error("API unavailable");
+  }
+
+  async function apiJson(path, opts = {}) {
+    const headers = { ...(opts.headers || {}) };
+    if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+    const res = await apiFetch(path, { ...opts, headers });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) { const e = new Error(data.error || data.message || `Request failed: ${res.status}`); e.status = res.status; e.data = data; throw e; }
+    return data;
+  }
+
+  // Generation relay fetch — same auth headers, but straight to the relay box
+  // (no Vercel 300s wall). Used only for /chat and /study streaming.
+  async function relayFetch(path, options) {
+    const headers = { ...(options?.headers || {}), "X-User-Id": USER_ID };
+    if (window.RitualAuth && window.RitualAuth.token()) {
+      headers.Authorization = "Bearer " + window.RitualAuth.token();
+    }
+    return fetch(`${RELAY_BASE}${path}`, { ...options, headers });
+  }
+
+  // ── PANEL TABS ──────────────────────────────────────────────
+  function bindPanelTabs() {
+    // Each panel's tab bar switches its OWN content — the left and right are
+    // the same component, so a tab clicked on the right opens on the right
+    // and never routes to the left panel.
+    document.querySelectorAll(".panel-tabs").forEach((bar) => {
+      bar.querySelectorAll(".panel-tab").forEach((tab) => {
+        tab.addEventListener("click", () => {
+          const name = tab.dataset.panel;
+          bar.querySelectorAll(".panel-tab").forEach((x) => x.classList.remove("active"));
+          tab.classList.add("active");
+          const panel = bar.parentElement;
+          panel.querySelectorAll(":scope > .panel-content").forEach((c) => c.classList.remove("active"));
+          const content = panel.querySelector(`:scope > .panel-content[data-panel="${name}"]`);
+          if (content) content.classList.add("active");
+        });
+      });
+    });
+  }
+
+  // ── PANEL TOGGLE ──────────────────────────────────────────
+  function bindPanelToggle() {
+    const toggle = document.getElementById("panel-toggle");
+    const panel = document.getElementById("left-panel");
+    if (!toggle || !panel) return;
+    toggle.addEventListener("click", () => {
+      const collapsed = panel.classList.toggle("collapsed");
+      document.body.classList.toggle("panel-closed", collapsed);
+      toggle.textContent = collapsed ? "\u276F" : "\u276E";
+    });
+  }
+
+  // ── FOCUS BACK BUTTON ─────────────────────────────────────
+  function bindFocusBack() {
+    const back = document.getElementById("focus-back");
+    if (back) back.addEventListener("click", () => focus.clearFocus());
+  }
+
+  // ── FOCUS MOVE BUTTONS ────────────────────────────────────
+  function bindFocusMoveButtons() {
+    document.querySelectorAll("[data-focus]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const type = btn.dataset.focus;
+        if (type) focus.setFocus(type);
+      });
+    });
+  }
+
+  // ── PANEL READER (compact readers: left + right panels mirror) ──
+  function panelReaderNodes() {
+    return [
+      { grid: "panel-reader-grid", ch: "panel-reader-chapter", search: "panel-reader-search", side: "left" },
+      { grid: "rpanel-reader-grid", ch: "rpanel-reader-chapter", search: "rpanel-reader-search", side: "right" },
+    ];
+  }
+
+  function renderPanelReader() {
+    panelReaderNodes().forEach((pr) => {
+      const search = document.getElementById(pr.search);
+      if (!search) return;
+      search.addEventListener("input", () => handlePanelReaderSearch(pr));
+      search.addEventListener("keydown", (e) => { if (e.key === "Enter") handlePanelReaderEnter(pr); });
+    });
+  }
+
+  function renderPanelReaderBooks() {
+    panelReaderNodes().forEach((pr) => {
+      const grid = document.getElementById(pr.grid);
+      if (!grid || !app.bible) return;
+      renderBookGrid(grid, app.books, selectPanelBook);
+    });
+  }
+
+  function selectPanelBook(book) {
+    app.book = book; app.chapter = null;
+    panelReaderNodes().forEach((pr) => {
+      const grid = document.getElementById(pr.grid), ch = document.getElementById(pr.ch);
+      if (!grid || !ch || !app.bible) return;
+      grid.style.display = "";
+      grid.innerHTML = "";
+      ch.innerHTML = "";
+      Object.keys(app.bible[book]).forEach((c) => {
+        const t = document.createElement("div");
+        t.className = "reader-tile";
+        t.textContent = c;
+        t.addEventListener("click", () => openPanelChapter(c));
+        grid.appendChild(t);
+      });
+    });
+  }
+
+  function openPanelChapter(chapter) {
+    app.chapter = String(chapter);
+    const chKeys = sortedNumberKeys(app.bible[app.book]);
+    const ci = chKeys.indexOf(String(chapter));
+    panelReaderNodes().forEach((pr) => {
+      const grid = document.getElementById(pr.grid), ch = document.getElementById(pr.ch);
+      if (!grid || !ch || !app.bible) return;
+      grid.style.display = "none";
+      ch.innerHTML = "";
+      // Chapter title + nav
+      const title = document.createElement("div");
+      title.className = "panel-chapter-title";
+      title.textContent = `${app.book} ${chapter}`;
+      ch.appendChild(title);
+      const nav = document.createElement("div");
+      nav.className = "panel-chapter-nav";
+      const prevBtn = document.createElement("button");
+      prevBtn.className = "panel-chapter-nav-btn";
+      prevBtn.textContent = "\u2190";
+      const nextBtn = document.createElement("button");
+      nextBtn.className = "panel-chapter-nav-btn";
+      nextBtn.textContent = "\u2192";
+      prevBtn.disabled = ci <= 0;
+      nextBtn.disabled = ci >= chKeys.length - 1;
+      prevBtn.addEventListener("click", () => { if (ci > 0) openPanelChapter(chKeys[ci - 1]); });
+      nextBtn.addEventListener("click", () => { if (ci < chKeys.length - 1) openPanelChapter(chKeys[ci + 1]); });
+      nav.appendChild(prevBtn);
+      nav.appendChild(nextBtn);
+      ch.appendChild(nav);
+      // Verses
+      const verses = app.bible[app.book][chapter];
+      Object.keys(verses).forEach((v) => {
+        const r = document.createElement("div");
+        r.className = "verse-row";
+        r.dataset.verse = v;
+        r.innerHTML = `<span class="verse-num">${v}</span><span class="verse-body">${esc(verses[v])}</span>`;
+        r.addEventListener("click", (e) => {
+          if (e.ctrlKey || e.metaKey) {
+            copyVerses(parseInt(v), parseInt(v));
+            return;
+          }
+          ch.querySelectorAll(".verse-row").forEach((row) => row.classList.remove("selected"));
+          r.classList.add("selected");
+          // Verse tapped in a side pane's scripture: keep that pane reading
+          // and open the enrichment in the OPPOSITE pane.
+          openEnrichment(app.book, chapter, v, pr.side === "left" ? "right" : "left");
+        });
+        ch.appendChild(r);
+      });
+      const sEl = document.getElementById(pr.search);
+      if (sEl) sEl.value = `${app.book} ${chapter}`;
+    });
+  }
+
+  function handlePanelReaderSearch(pr) {
+    const input = document.getElementById(pr.search);
+    const grid = document.getElementById(pr.grid), ch = document.getElementById(pr.ch);
+    if (!input || !grid || !app.bible) return;
+    const raw = input.value.trim();
+    const p = parseRef(raw);
+    const q = raw.toLowerCase();
+    grid.style.display = ""; ch.innerHTML = "";
+    if (p.book) { renderBookGrid(grid, [p.book], selectPanelBook); return; }
+    if (!q) { renderBookGrid(grid, app.books, selectPanelBook); return; }
+    renderBookGrid(grid, app.books.filter((b) => bookMatch(q, b)), selectPanelBook);
+  }
+
+  function handlePanelReaderEnter(pr) {
+    const input = document.getElementById(pr.search);
+    if (!input) return;
+    const p = parseRef(input.value);
+    if (p.candidates.length === 1 && !p.book) p.book = p.candidates[0];
+    if (!p.book) return;
+    if (p.chapter) {
+      app.book = p.book;
+      openPanelChapter(p.chapter);
+    } else {
+      selectPanelBook(p.book);
+    }
+  }
+
+  // ── LEVI CHAT ───────────────────────────────────────────────
+  function chatPanelNodes() {
+    return [
+      { msg: "levi-messages", input: "levi-input", send: "levi-send", free: "levi-mode-free", pro: "levi-mode-pro", usage: "levi-usage", newbtn: "instance-new-btn" },
+      { msg: "rlevi-messages", input: "rlevi-input", send: "rlevi-send", free: "rlevi-mode-free", pro: "rlevi-mode-pro", usage: "rlevi-usage", newbtn: "rinstance-new-btn" },
+      { msg: "clevi-messages", input: "clevi-input", send: "clevi-send", free: "clevi-mode-free", pro: "clevi-mode-pro", usage: "clevi-usage", newbtn: "cinstance-new-btn" },
+    ];
+  }
+
+  function bindLeviChat() {
+    // The two side panels mirror ONE conversation (shared app state), but each
+    // has its own bubbles + input — you can send from either panel.
+    const setMode = (mode) => {
+      app.leviMode = mode;
+      chatPanelNodes().forEach((cp) => {
+        document.getElementById(cp.free)?.classList.toggle("active", mode === "free");
+        document.getElementById(cp.pro)?.classList.toggle("active", mode === "pro");
+      });
+      renderUsage();
+    };
+    const proClick = () => {
+      if (window.__ritual_subscribed) { setMode("pro"); return; }
+      if (window.__ritual_pro_active && (window.__ritual_pro_credits || 0) > 0) { setMode("pro"); return; }
+      toast("No pro credits available");
+    };
+    chatPanelNodes().forEach((cp) => {
+      const input = document.getElementById(cp.input);
+      const sendBtn = document.getElementById(cp.send);
+      const newBtn = document.getElementById(cp.newbtn);
+      const msgsEl = document.getElementById(cp.msg);
+      const freeBtn = document.getElementById(cp.free);
+      const proBtn = document.getElementById(cp.pro);
+      if (sendBtn) sendBtn.addEventListener("click", () => sendLeviMessage(cp));
+      if (input) {
+        input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendLeviMessage(cp); } });
+        input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 120) + "px"; });
+      }
+      if (newBtn) newBtn.addEventListener("click", startNewInstance);
+      // Copy button on any chat message (delegated — messages re-render).
+      if (msgsEl) msgsEl.addEventListener("click", (e) => {
+        const btn = e.target.closest(".levi-msg-copy");
+        if (!btn) return;
+        const m = app.chatMessages[Number(btn.dataset.copyIdx)];
+        if (!m || !m.text) return;
+        if (navigator.clipboard?.writeText) navigator.clipboard.writeText(m.text).then(() => toast("Copied")).catch(() => fallbackCopy(m.text));
+        else fallbackCopy(m.text);
+      });
+      freeBtn?.addEventListener("click", () => setMode("free"));
+      proBtn?.addEventListener("click", proClick);
+    });
+  }
+
+  async function sendLeviMessage(cp) {
+    cp = cp || chatPanelNodes()[0];
+    const input = document.getElementById(cp.input);
+    const sendBtn = document.getElementById(cp.send);
+    const text = input?.value?.trim();
+    if (!text || app.chatLoading) return;
+
+    // Study mode: start with "/study ". Otherwise Levi chats.
+    const isStudy = /^\/study\s+/i.test(text);
+    const query = isStudy ? text.replace(/^\/study\s+/i, "").trim() : text;
+    if (!query) return;
+
+    app.chatMessages.push({ role: "user", text });
+    renderChatMessages();
+    input.value = "";
+    input.style.height = "auto";
+    app.chatLoading = true;
+    sendBtn.disabled = true;
+    if (app.leviMode === "free") { app.freeTurns += 1; renderUsage(); }
+
+    // Add thinking indicator to BOTH mirror bubble columns.
+    const msgsEls = chatPanelNodes().map((c) => document.getElementById(c.msg)).filter(Boolean);
+    const thinkings = msgsEls.map((msgs) => {
+      const t = document.createElement("div");
+      t.className = "levi-msg thinking";
+      t.textContent = "Levi is studying...";
+      msgs.appendChild(t);
+      msgs.scrollTop = msgs.scrollHeight;
+      return t;
+    });
+
+    try {
+      const payload = isStudy
+        ? { query }
+        : {
+            // History INCLUDING the message just sent (it's already in chatMessages).
+            messages: [...app.chatMessages]
+              .filter((m) => m.role === "user" || m.role === "assistant")
+              .slice(-12)
+              .map((m) => ({ role: m.role, text: m.text })),
+            mode: app.leviMode,
+          };
+      const res = await relayFetch(isStudy ? "/study" : "/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const e = await res.json().catch(() => ({}));
+        throw new Error(e.error || `Generation failed (${res.status})`);
+      }
+      // Stream the markdown in and repaint the thinking bubble live.
+      let md = "";
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let lastPaint = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        md += dec.decode(value, { stream: true });
+        const t = Date.now();
+        if (t - lastPaint > 120) {
+          lastPaint = t;
+          thinkings.forEach((el) => { el.innerHTML = renderMarkdown(md) + " …"; });
+          msgsEls.forEach((m) => { m.scrollTop = m.scrollHeight; });
+        }
+      }
+      thinkings.forEach((el) => { el.innerHTML = ""; });
+      app.chatMessages.push({
+        role: "assistant",
+        text: md.trim() ? md : isStudy ? "Done." : "Levi drew a blank — ask again.",
+      });
+      if (isStudy) loadStudies();
+      window.RitualAuth?.refreshBalance?.();
+    } catch (err) {
+      app.chatMessages.push({ role: "error", text: err.message || "Connection failed" });
+    } finally {
+      app.chatLoading = false;
+      sendBtn.disabled = false;
+      renderChatMessages();
+    }
+  }
+
+  function renderChatMessages() {
+    chatPanelNodes().forEach((cp) => {
+    const el = document.getElementById(cp.msg);
+    if (!el) return;
+    if (!app.chatMessages.length) {
+      el.innerHTML = '<div class="levi-empty">Your personal wise counselor</div>';
+      return;
+    }
+    el.innerHTML = app.chatMessages.map((m, i) => {
+      const cls = m.role === "user" ? "user" : m.role === "error" ? "error" : "assistant";
+      const content = m.role === "assistant" ? renderMarkdownWithStudyCards(m.text) : esc(m.text);
+      const copyBtn = (m.role === "user" || m.role === "assistant")
+        ? `<button type="button" class="levi-msg-copy" data-copy-idx="${i}" title="Copy message">Copy</button>`
+        : "";
+      return `<div class="levi-msg ${cls}">${copyBtn}${content}</div>`;
+    }).join("");
+    hydrateStudyCards(el);
+    // December offer: consent-gated pro study on the last assistant answer.
+    const last = app.chatMessages[app.chatMessages.length - 1];
+    if (!app.chatLoading && last?.role === "assistant" && last.text?.trim() &&
+        (app.leviMode === "pro" || window.__ritual_subscribed)) {
+      const act = document.createElement("div");
+      act.className = "levi-pro-action";
+      const q = [...app.chatMessages].reverse().find((m) => m.role === "user");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "levi-pro-btn";
+      btn.textContent = window.__ritual_subscribed
+        ? "✨ Make this a Pro study"
+        : "✨ Make a Pro study";
+      btn.addEventListener("click", () => makeProStudy(q?.text || ""));
+      act.appendChild(btn);
+      el.appendChild(act);
+    }
+    el.scrollTop = el.scrollHeight;
+    });
+  }
+
+  async function makeProStudy(query) {
+    if (!query) return;
+    const credits = window.__ritual_pro_credits || 0;
+    if (!confirm(`Use 1 of your ${credits} December Pro study${credits === 1 ? "" : "s"} for:\n\n"${query.slice(0, 80)}"?`)) return;
+    const msgsEls = chatPanelNodes().map((c) => document.getElementById(c.msg)).filter(Boolean);
+    const thinkings = msgsEls.map((msgs) => {
+      const t = document.createElement("div");
+      t.className = "levi-msg thinking";
+      t.textContent = "Levi is writing a pro study...";
+      msgs.appendChild(t);
+      msgs.scrollTop = msgs.scrollHeight;
+      return t;
+    });
+    try {
+      const res = await relayFetch("/study", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query }),
+      });
+      if (!res.ok) {
+        const e = await res.json().catch(() => ({}));
+        throw new Error(e.error || `Study failed (${res.status})`);
+      }
+      let md = "";
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let lastPaint = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        md += dec.decode(value, { stream: true });
+        const t = Date.now();
+        if (t - lastPaint > 150) { lastPaint = t; thinkings.forEach((el) => { el.innerHTML = renderMarkdown(md) + " …"; }); msgsEls.forEach((m) => { m.scrollTop = m.scrollHeight; }); }
+      }
+      thinkings.forEach((el) => { el.innerHTML = ""; });
+      app.chatMessages.push({ role: "assistant", text: md.trim() || "Study complete." });
+      renderChatMessages();
+      loadStudies();
+      window.RitualAuth?.refreshBalance?.();
+    } catch (err) {
+      thinkings.forEach((el) => { el.innerHTML = ""; });
+      app.chatMessages.push({ role: "error", text: err.message || "Study failed" });
+      renderChatMessages();
+    }
+  }
+
+  async function startNewInstance() {
+    // Client-side session: clear the window history, keep mode + credits.
+    app.chatMessages = [];
+    app.freeTurns = 0;
+    renderChatMessages();
+    renderUsage();
+    toast("New session started");
+  }
+
+  // ── USAGE (pro credits / free turns) ────────────────────────
+  function renderUsage() {
+    const subscribed = !!window.__ritual_subscribed;
+    chatPanelNodes().forEach((cp) => {
+      const el = document.getElementById(cp.usage);
+      if (!el) return;
+      if (app.leviMode === "pro") {
+        if (subscribed) {
+          el.textContent = "Pro · subscriber";
+        } else {
+          const credits = Number(window.__ritual_pro_credits ?? 0);
+          const total = 3;
+          const pct = total > 0 ? Math.round((credits / total) * 100) : 0;
+          el.textContent = `Pro · ${credits.toFixed(1)} credits · ${pct}% left`;
+        }
+      } else {
+        el.textContent = `Free · unlimited · ${app.freeTurns} turns this session`;
+      }
+    });
+  }
+  window.__ritual_render_usage = renderUsage;
+
+  // Account separation: a logout (or switch) resets every in-memory, per-account
+  // surface — chat history, mode, usage — so the next account starts clean.
+  document.addEventListener("ritual-auth-changed", (e) => {
+    if (!e.detail?.session) {
+      app.chatMessages = [];
+      app.freeTurns = 0;
+      app.leviMode = "free";
+      renderChatMessages();
+      renderUsage();
+      chatPanelNodes().forEach((cp) => {
+        document.getElementById(cp.free)?.classList.add("active");
+        document.getElementById(cp.pro)?.classList.remove("active");
+      });
+    }
+  });
+
+  // ── NOTEBOOK EDITOR ─────────────────────────────────────────
+  function bindNotebookEditor() {
+    const select = document.getElementById("nb-select");
+    const newBtn = document.getElementById("nb-new");
+    const createBtn = document.getElementById("nb-new-create");
+    const cancelBtn = document.getElementById("nb-new-cancel");
+
+    if (select) select.addEventListener("change", () => { selectNotebook(select.value); });
+    if (newBtn) newBtn.addEventListener("click", () => { document.getElementById("nb-new-form")?.classList.toggle("hidden"); });
+    if (createBtn) createBtn.addEventListener("click", createNewNotebook);
+    if (cancelBtn) cancelBtn.addEventListener("click", () => { document.getElementById("nb-new-form")?.classList.add("hidden"); });
+
+    // Focus notebook editor bindings
+    const focusEditor = document.getElementById("nb-focus-editor");
+    const focusSave = document.getElementById("nb-focus-save");
+    const focusDelete = document.getElementById("nb-focus-delete");
+    if (focusEditor) focusEditor.addEventListener("input", () => { app.entryDirty = true; });
+    if (focusSave) focusSave.addEventListener("click", saveFocusEntry);
+    if (focusDelete) focusDelete.addEventListener("click", deleteFocusEntry);
+
+    // Focus tag buttons
+    ["nb-focus-tag-ask", "nb-focus-tag-crossref", "nb-focus-tag-study", "nb-focus-tag-private"].forEach((id) => {
+      const btn = document.getElementById(id);
+      if (btn) btn.addEventListener("click", () => insertFocusTag(id));
+    });
+  }
+
+  function renderNotebookSelect() {
+    const sel = document.getElementById("nb-select");
+    if (!sel) return;
+    sel.innerHTML = app.notebooks.map((nb) => `<option value="${esc(nb.id)}">${esc(nb.title || nb.id)}</option>`).join("");
+    if (app.activeNotebook) sel.value = app.activeNotebook;
+    else if (app.notebooks.length) { sel.value = app.notebooks[0].id; selectNotebook(app.notebooks[0].id); }
+  }
+
+  function selectNotebook(id) {
+    app.activeNotebook = id;
+    app.activeEntryIdx = -1;
+    const nb = app.notebooks.find((n) => n.id === id);
+    renderNotebookEntries(nb);
+  }
+
+  function renderNotebookEntries(nb) {
+    const el = document.getElementById("nb-entries");
+    if (!el) return;
+    if (!nb || !nb.notes?.length) {
+      el.innerHTML = '<div class="levi-empty">No entries yet. Create one from the center editor.</div>';
+      return;
+    }
+    el.innerHTML = nb.notes.map((note, i) => {
+      const text = typeof note === "string" ? note : note.text || "";
+      const tags = extractInlineTags(text);
+      const preview = text.replace(/\[(?:ask|cross ref|study|private)\]/g, "").trim().slice(0, 80);
+      return `<div class="nb-entry ${i === app.activeEntryIdx ? "active" : ""}" data-idx="${i}">
+        <div class="nb-entry-text">${esc(preview) || "<em>empty</em>"}</div>
+        ${tags.length ? `<div class="nb-entry-tags">${tags.map((t) => `<span class="nb-entry-tag ${t === "private" ? "private" : ""}">${esc(t)}</span>`).join("")}</div>` : ""}
+        <button class="nb-entry-focus-btn" type="button" data-focus-entry="${i}" title="Open in center">&rarr;</button>
+      </div>`;
+    }).join("");
+    // Click entry → open in focus
+    el.querySelectorAll(".nb-entry").forEach((entry) => {
+      entry.addEventListener("click", (e) => {
+        if (e.target.closest("[data-focus-entry]")) return;
+        const idx = parseInt(entry.dataset.idx);
+        if (nb && nb.id) openNotebookEntry(nb.id, idx);
+      });
+    });
+    el.querySelectorAll("[data-focus-entry]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.dataset.focusEntry);
+        openNotebookEntry(nb.id, idx);
+      });
+    });
+  }
+
+  function extractInlineTags(text) {
+    const tags = [];
+    if (/\[ask\]/i.test(text)) tags.push("ask");
+    if (/\[cross ref\]/i.test(text)) tags.push("cross ref");
+    if (/\[study\]/i.test(text)) tags.push("study");
+    if (/\[private\]/i.test(text)) tags.push("private");
+    return tags;
+  }
+
+  async function createNewNotebook() {
+    const title = document.getElementById("nb-new-title")?.value?.trim();
+    const desc = document.getElementById("nb-new-desc")?.value?.trim();
+    if (!title) return;
+    try {
+      const record = await window.RitualData.createNotebook({ title, description: desc || "" });
+      app.notebooks.push(record);
+      renderNotebookSelect();
+      selectNotebook(record.id);
+      document.getElementById("nb-new-form")?.classList.add("hidden");
+      document.getElementById("nb-new-title").value = "";
+      document.getElementById("nb-new-desc").value = "";
+      toast("Notebook created");
+    } catch (err) {
+      toast(err.message || "Failed");
+    }
+  }
+
+  // ── FOCUS NOTEBOOK EDITOR ──────────────────────────────────
+  async function saveFocusEntry() {
+    if (!app.activeNotebook || app.activeEntryIdx < 0) return;
+    const editor = document.getElementById("nb-focus-editor");
+    const text = editor?.value || "";
+    const nb = app.notebooks.find((n) => n.id === app.activeNotebook);
+    if (!nb) return;
+
+    if (!Array.isArray(nb.notes)) nb.notes = [];
+    nb.notes[app.activeEntryIdx] = text;
+
+    try {
+      await window.RitualData.updateNotebookNotes(app.activeNotebook, nb.notes);
+      app.entryDirty = false;
+      const status = document.getElementById("nb-focus-save-status");
+      if (status) { status.textContent = "Saved"; status.classList.add("visible"); setTimeout(() => status.classList.remove("visible"), 2000); }
+      renderNotebookEntries(nb);
+    } catch (err) {
+      toast(err.message || "Save failed");
+    }
+  }
+
+  async function deleteFocusEntry() {
+    if (!app.activeNotebook || app.activeEntryIdx < 0) return;
+    const nb = app.notebooks.find((n) => n.id === app.activeNotebook);
+    if (!nb || !Array.isArray(nb.notes)) return;
+    if (!confirm("Delete this entry?")) return;
+
+    nb.notes.splice(app.activeEntryIdx, 1);
+    app.activeEntryIdx = -1;
+    document.getElementById("nb-focus-editor").value = "";
+    focus.clearFocus();
+
+    try {
+      await window.RitualData.updateNotebookNotes(app.activeNotebook, nb.notes);
+      renderNotebookEntries(nb);
+      toast("Entry deleted");
+    } catch (err) {
+      toast(err.message || "Delete failed");
+    }
+  }
+
+  function insertFocusTag(btnId) {
+    const editor = document.getElementById("nb-focus-editor");
+    if (!editor) return;
+    const tagMap = { "nb-focus-tag-ask": "[ask]", "nb-focus-tag-crossref": "[cross ref]", "nb-focus-tag-study": "[study]", "nb-focus-tag-private": "[private]" };
+    const tag = tagMap[btnId];
+    if (!tag) return;
+    const start = editor.selectionStart, end = editor.selectionEnd, text = editor.value;
+    editor.value = text.slice(0, start) + tag + " " + text.slice(end);
+    editor.selectionStart = editor.selectionEnd = start + tag.length + 1;
+    editor.focus();
+    app.entryDirty = true;
+  }
+
+  function openNotebookEntry(nbId, entryIdx) {
+    const nb = app.notebooks.find((n) => n.id === nbId);
+    if (!nb || !nb.notes?.[entryIdx]) return;
+    app.activeNotebook = nbId;
+    app.activeEntryIdx = entryIdx;
+    const text = typeof nb.notes[entryIdx] === "string" ? nb.notes[entryIdx] : nb.notes[entryIdx].text || "";
+    const title = document.getElementById("nb-focus-title");
+    const editor = document.getElementById("nb-focus-editor");
+    if (title) title.textContent = nb.title || nbId;
+    if (editor) editor.value = text;
+    focus.setFocus("notebook", { nbId, entryIdx });
+  }
+
+  // ── RECALL SUB-TABS ─────────────────────────────────────────
+  function bindRecallSubtabs() {
+    document.querySelectorAll(".recall-subtab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        document.querySelectorAll(".recall-subtab").forEach((t) => t.classList.remove("active"));
+        document.querySelectorAll(".recall-section").forEach((s) => s.classList.remove("active"));
+        tab.classList.add("active");
+        const section = document.getElementById(`recall-${tab.dataset.recall}`);
+        if (section) section.classList.add("active");
+      });
+    });
+  }
+
+  function bindRecallCardForm() {
+    const form = document.getElementById("recall-card-form");
+    if (form) form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const front = document.getElementById("recall-card-front")?.value?.trim();
+      const back = document.getElementById("recall-card-back")?.value?.trim();
+      if (!front || !back) return;
+      try {
+        const record = await window.RitualData.createFlashcard({ kind: "custom", front, back });
+        app.flashcards.unshift(record);
+        renderRecallCards();
+        form.reset();
+        toast("Card saved");
+      } catch (err) { toast(err.message || "Failed"); }
+    });
+  }
+
+  // ── STATUS ──────────────────────────────────────────────────
+  async function checkStatus() {
+    try {
+      const res = await apiFetch("/api/status");
+      if (res.ok) { const d = await res.json(); app.status = d; app.online = d.online !== false && d.generationAvailable !== false; }
+      else app.online = false;
+    } catch { app.online = false; }
+  }
+
+  // ── DATA LOADING ────────────────────────────────────────────
+  async function loadStudyStores() {
+    await Promise.all([
+      loadCollection("notebooks", "/api/notebooks"),
+      loadCollection("flashcards", "/api/flashcards"),
+      loadCollection("highlights", "/api/highlights"),
+      loadCollection("tags", "/api/tags"),
+      loadCollection("quizzes", "/api/quizzes"),
+    ]);
+    renderNotebookSelect();
+    renderRecallWords();
+    renderRecallCards();
+    renderRecallHighlights();
+    renderRecallStudies();
+    renderRecallQuizzes();
+  }
+
+  async function loadCollection(key, path) {
+    // PowerSync-backed local reads (instant); API fallback for the rest.
+    const tableMap = { notebooks: "notebooks", flashcards: "flashcards", highlights: "highlights", tags: "tags" };
+    const table = tableMap[key];
+    if (table && window.RitualData?.ready) {
+      try { app[key] = await window.RitualData.listAll(table); return; } catch { app[key] = []; return; }
+    }
+    try { const d = await apiJson(path); app[key] = Array.isArray(d) ? d : []; } catch { app[key] = []; }
+  }
+
+  // ── RECALL RENDERERS ────────────────────────────────────────
+  function renderRecallWords() {
+    const el = document.getElementById("recall-words-list");
+    if (!el) return;
+    const words = app.flashcards.filter((c) => c.kind === "word");
+    if (!words.length) { el.innerHTML = '<div class="levi-empty">No saved word cards yet.</div>'; return; }
+    el.innerHTML = words.map((c) => `<div class="recall-card">
+      <div class="recall-card-kicker">${esc(c.lexical?.strongs || c.sourceRef || "")}</div>
+      <div class="recall-card-title">${esc(c.front || "")}</div>
+      <div class="recall-card-body">${esc(c.back || "")}</div>
+    </div>`).join("");
+  }
+
+  function renderRecallCards() {
+    const el = document.getElementById("recall-cards-list");
+    if (!el) return;
+    const cards = app.flashcards.filter((c) => c.kind !== "word");
+    if (!cards.length) { el.innerHTML = '<div class="levi-empty">No flashcards yet.</div>'; return; }
+    el.innerHTML = cards.map((c) => `<div class="recall-card">
+      <div class="recall-card-kicker">${esc(c.kind || "card")}${c.sourceRef ? ` · ${esc(c.sourceRef)}` : ""}</div>
+      <div class="recall-card-title">${esc(c.front || "")}</div>
+      <div class="recall-card-body">${esc(c.back || "")}</div>
+    </div>`).join("");
+  }
+
+  function renderRecallHighlights() {
+    const el = document.getElementById("recall-highlights-list");
+    if (!el) return;
+    if (!app.highlights.length) { el.innerHTML = '<div class="levi-empty">No highlights yet.</div>'; return; }
+    el.innerHTML = app.highlights.map((h) => `<div class="recall-card" style="border-left:3px solid ${esc(h.color || "gold")}">
+      <div class="recall-card-kicker">${esc(h.targetRef || "")}</div>
+      <div class="recall-card-body">${esc(h.text || "")}</div>
+    </div>`).join("");
+  }
+
+  function renderRecallStudies() {
+    ["panel-studies-list", "rpanel-studies-list"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (!studies.list.length) { el.innerHTML = '<div class="levi-empty">No generated studies yet.</div>'; return; }
+    el.innerHTML = studies.list.slice().reverse().map((s) => `<div class="recall-card">
+      <div class="recall-card-kicker">${esc(s.date || "")}</div>
+      <div class="recall-card-title">${esc(s.title || s.id)}</div>
+      ${s.query ? `<div class="recall-card-body">${esc(s.query)}</div>` : ""}
+      <button class="recall-card-action nb-action-btn" type="button" data-study-open="${esc(s.id)}">Open</button>
+    </div>`).join("");
+    el.querySelectorAll("[data-study-open]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const study = studies.list.find((s) => s.id === btn.dataset.studyOpen);
+        if (study) openStudy(study);
+      });
+    });
+    });
+  }
+
+  function renderRecallQuizzes() {
+    const el = document.getElementById("recall-quiz-panel");
+    if (!el) return;
+    if (!app.quiz) {
+      el.innerHTML = '<div class="levi-empty">Start a review from saved cards.</div>';
+      return;
+    }
+    const cards = app.quiz.cards || [];
+    const card = cards[app.quizIndex];
+    if (!card) {
+      const stats = app.quiz.stats || {};
+      el.innerHTML = `<div class="recall-card">
+        <div class="recall-card-title">Review complete</div>
+        <div class="recall-card-body">Again ${stats.again||0} · Hard ${stats.hard||0} · Good ${stats.good||0} · Easy ${stats.easy||0}</div>
+      </div>`;
+      return;
+    }
+    el.innerHTML = `<div class="recall-card">
+      <div class="recall-card-kicker">${app.quizIndex+1}/${cards.length}${card.sourceRef ? ` · ${esc(card.sourceRef)}` : ""}</div>
+      <div class="quiz-front">${esc(card.front || "")}</div>
+      ${app.quizRevealed ? `<div class="quiz-back">${esc(card.back || "")}</div>` : ""}
+      <div class="quiz-actions">
+        ${app.quizRevealed
+          ? '<button data-grade="again">Again</button><button data-grade="hard">Hard</button><button data-grade="good">Good</button><button data-grade="easy">Easy</button>'
+          : '<button data-reveal>Reveal</button>'}
+      </div>
+    </div>`;
+    const reveal = el.querySelector("[data-reveal]");
+    if (reveal) reveal.addEventListener("click", () => { app.quizRevealed = true; renderRecallQuizzes(); });
+    el.querySelectorAll("[data-grade]").forEach((btn) => {
+      btn.addEventListener("click", () => gradeQuizCard(card.id, btn.dataset.grade));
+    });
+  }
+
+  // ── QUIZ ────────────────────────────────────────────────────
+  document.addEventListener("DOMContentLoaded", () => {
+    const start = document.getElementById("recall-quiz-start");
+    if (start) start.addEventListener("click", startQuiz);
+  });
+
+  async function startQuiz() {
+    if (!app.flashcards.length) { toast("No flashcards to review"); return; }
+    try {
+      // Quiz sessions are local: shuffle the synced cards, self-review mode.
+      app.quiz = { mode: "self-review", cards: [...app.flashcards].sort(() => Math.random() - 0.5).slice(0, 50), stats: {} };
+      app.quizIndex = 0; app.quizRevealed = false;
+      renderRecallQuizzes();
+    } catch (err) { toast(err.message || "Quiz failed"); }
+  }
+
+  async function gradeQuizCard(cardId, grade) {
+    if (!app.quiz) return;
+    app.quiz.stats = app.quiz.stats || { total: app.quiz.cards?.length||0, again:0, hard:0, good:0, easy:0 };
+    app.quiz.stats[grade] = (app.quiz.stats[grade]||0) + 1;
+    const idx = app.flashcards.findIndex((c) => c.id === cardId);
+    if (idx >= 0) {
+      const old = app.flashcards[idx];
+      const review = { ...(old.review||{}), lastReviewedAt: new Date().toISOString(), state: grade==="again"?"learning":"review", ease: grade==="easy"?2.8:grade==="hard"?2.2:old.review?.ease||2.5 };
+      app.flashcards[idx] = { ...old, review };
+      // review state stays local until flashcards gains srs columns server-side
+    }
+    app.quizIndex += 1; app.quizRevealed = false;
+    renderRecallQuizzes();
+  }
+
+  // ── READER ──────────────────────────────────────────────────
+  let readerDownVerse = null, readerDownX = 0, readerDownY = 0, readerDocEventsBound = false;
+
+  function renderReaderShell() {
+    const search = document.getElementById("reader-search");
+    search.addEventListener("input", handleReaderSearch);
+    search.addEventListener("keydown", (e) => { if (e.key === "Enter") handleReaderEnter(); });
+    document.getElementById("enrich-ask").addEventListener("click", askLeviVerse);
+    document.getElementById("enrich-prev").addEventListener("click", () => moveEnrichmentVerse(-1));
+    document.getElementById("enrich-next").addEventListener("click", () => moveEnrichmentVerse(1));
+    document.getElementById("lenrich-ask")?.addEventListener("click", askLeviVerse);
+    document.getElementById("lenrich-prev")?.addEventListener("click", () => moveEnrichmentVerse(-1));
+    document.getElementById("lenrich-next")?.addEventListener("click", () => moveEnrichmentVerse(1));
+    document.getElementById("reader-prev-chapter").addEventListener("click", () => moveReaderChapter(-1));
+    document.getElementById("reader-next-chapter").addEventListener("click", () => moveReaderChapter(1));
+    document.getElementById("reader-copy-chapter").addEventListener("click", copyCurrentChapter);
+  }
+
+  function parseRef(input) {
+    const raw = String(input).trim();
+    if (!raw || !app.bible) return { book: null, chapter: null, verse: null, verseEnd: null, candidates: [] };
+    const m = raw.match(/^(\d?\s*[a-z]+(?:\s+of\s+[a-z]+)?)\s*(\d+)?(?:\s*:\s*(\d+)(?:\s*-\s*(\d+))?)?$/i);
+    if (!m) { const lo = raw.toLowerCase(); return { book: null, chapter: null, verse: null, verseEnd: null, candidates: app.books.filter((b) => b.toLowerCase().includes(lo)) }; }
+    const bookPart = m[1].replace(/\s+/g, " ").trim().toLowerCase();
+    const chapter = m[2] || null, verse = m[3] || null, verseEnd = m[4] || null;
+    if (ALIASES[bookPart]) return { book: ALIASES[bookPart], chapter, verse, verseEnd, candidates: [ALIASES[bookPart]] };
+    const matches = new Set();
+    for (const [alias, bk] of Object.entries(ALIASES)) { if (alias.startsWith(bookPart)) matches.add(bk); }
+    for (const bk of app.books) { if (bk.toLowerCase().startsWith(bookPart)) matches.add(bk); }
+    const candidates = [...matches];
+    return { book: candidates.length === 1 ? candidates[0] : null, chapter, verse, verseEnd, candidates };
+  }
+
+  // Book match for the shelf. Numeral-led queries key off the digit
+  // ("3" -> 3 John); name-led queries ignore leading numerals
+  // ("joh" -> John + 1/2/3 John); <=2 letters is a first-letter bucket.
+  function strippedBookName(b) { return b.toLowerCase().replace(/^[123]\s+/, ""); }
+  function bookMatch(q, b) {
+    q = q.toLowerCase(); const n = b.toLowerCase();
+    if (/^\d/.test(q)) return n.startsWith(q);
+    const s = strippedBookName(b);
+    if (q.length <= 2) return s[0] === q[0];
+    return s.startsWith(q);
+  }
+
+  function handleReaderSearch() {
+    const raw = document.getElementById("reader-search").value.trim();
+    const p = parseRef(raw);
+    const q = raw.toLowerCase();
+    if (p.book) { showBooks([p.book]); return; }
+    if (!q) { showBooks(null); return; }
+    showBooks(app.books.filter((b) => bookMatch(q, b)));
+  }
+  function handleReaderEnter() {
+    const s = document.getElementById("reader-search"), p = parseRef(s.value);
+    if (p.candidates.length === 1 && !p.book) p.book = p.candidates[0];
+    if (!p.book) return;
+    if (p.chapter && p.verse) {
+      if (!app.bible[p.book]?.[p.chapter]) return;
+      app.book = p.book; openReaderChapter(p.chapter);
+      const t = document.getElementById(`v-${p.verse}`);
+      if (t) { t.classList.add("jumped"); t.scrollIntoView({ behavior: "smooth", block: "center" }); setTimeout(() => t.classList.remove("jumped"), 2000); }
+    } else if (p.chapter) { app.book = p.book; openReaderChapter(p.chapter); }
+    else selectBook(p.book);
+  }
+
+  // Shared book-grid renderer — the left panel and center reader are the same
+  // workspace at two widths; one renderer, one matcher, zero drift.
+  function renderBookGrid(gridEl, books, onPick) {
+    gridEl.innerHTML = "";
+    books.forEach((bk) => {
+      const t = document.createElement("div");
+      t.className = "reader-tile";
+      t.textContent = bk;
+      t.addEventListener("click", () => onPick(bk));
+      gridEl.appendChild(t);
+    });
+  }
+
+  function showBooks(filter) {
+    app.book = null; app.chapter = null;
+    const grid = document.getElementById("reader-grid"), ch = document.getElementById("reader-chapter");
+    grid.style.display = ""; grid.className = "reader-grid"; ch.className = "reader-chapter"; ch.innerHTML = ""; grid.innerHTML = "";
+    updateReaderBreadcrumb(); updateReaderChapterNav();
+    // null = all books; array = exact candidate set; string = substring
+    const books = !filter
+      ? app.books
+      : Array.isArray(filter)
+        ? filter
+        : app.books.filter((b) => b.toLowerCase().includes(String(filter).toLowerCase()));
+    renderBookGrid(grid, books, selectBook);
+  }
+
+  function selectBook(book) {
+    app.book = book; app.chapter = null;
+    const grid = document.getElementById("reader-grid"), ch = document.getElementById("reader-chapter");
+    grid.style.display = ""; grid.className = "reader-grid numbers"; ch.className = "reader-chapter"; ch.innerHTML = ""; grid.innerHTML = "";
+    updateReaderBreadcrumb(); updateReaderChapterNav();
+    Object.keys(app.bible[book]).forEach((c) => { const t = document.createElement("div"); t.className = "reader-tile"; t.textContent = c; t.addEventListener("click", () => openReaderChapter(c)); grid.appendChild(t); });
+  }
+
+  function openReaderChapter(chapter) {
+    app.chapter = String(chapter);
+    const grid = document.getElementById("reader-grid"), ch = document.getElementById("reader-chapter");
+    grid.style.display = "none"; ch.innerHTML = ""; ch.className = "reader-chapter active"; updateReaderBreadcrumb();
+    const verses = app.bible[app.book][chapter], keys = Object.keys(verses);
+    const title = document.createElement("div"); title.className = "reader-chapter-title"; title.textContent = `${app.book} ${chapter}`; ch.appendChild(title);
+    const tileBar = document.createElement("div"); tileBar.className = "reader-grid numbers verse-tiles";
+    keys.forEach((v) => { const t = document.createElement("div"); t.className = "reader-tile"; t.textContent = v; t.addEventListener("click", () => { const el = document.getElementById(`v-${v}`); if (el) { el.classList.add("jumped"); el.scrollIntoView({ behavior: "smooth", block: "center" }); setTimeout(() => el.classList.remove("jumped"), 2000); } }); tileBar.appendChild(t); });
+    ch.appendChild(tileBar);
+    const vl = document.createElement("div"); vl.id = "verse-list";
+    keys.forEach((v) => { const r = document.createElement("div"); r.className = "verse-row"; r.dataset.verse = v; r.id = `v-${v}`; r.innerHTML = `<span class="verse-num">${v}</span><span class="verse-body">${esc(verses[v])}</span>`; vl.appendChild(r); });
+    ch.appendChild(vl);
+    vl.addEventListener("pointerdown", onReaderMouseDown);
+    if (!readerDocEventsBound) { document.addEventListener("pointermove", onReaderMouseMove); document.addEventListener("pointerup", onReaderMouseUp); readerDocEventsBound = true; }
+    document.getElementById("reader-search").value = `${app.book} ${chapter}`;
+    updateReaderChapterNav();
+  }
+
+  function updateReaderBreadcrumb() {
+    const bc = document.getElementById("reader-breadcrumb"); bc.innerHTML = "";
+    const home = document.createElement("span"); home.textContent = "Books"; home.addEventListener("click", () => { document.getElementById("reader-search").value = ""; showBooks(); }); bc.appendChild(home);
+    if (app.book) { bc.appendChild(document.createTextNode(" \u203a ")); const bs = document.createElement("span"); bs.textContent = app.book; bs.addEventListener("click", () => selectBook(app.book)); bc.appendChild(bs); }
+    if (app.chapter) { bc.appendChild(document.createTextNode(" \u203a ")); const cs = document.createElement("span"); cs.textContent = `Chapter ${app.chapter}`; bc.appendChild(cs); }
+  }
+
+  function getAdjacentChapter(dir) {
+    if (!app.book || !app.chapter || !app.bible) return null;
+    const bi = app.books.indexOf(app.book), chs = sortedNumberKeys(app.bible[app.book]), ci = chs.indexOf(String(app.chapter));
+    if (bi < 0 || ci < 0) return null;
+    const same = chs[ci + dir]; if (same) return { book: app.book, chapter: same };
+    const next = app.books[bi + dir]; if (!next) return null;
+    const nc = sortedNumberKeys(app.bible[next]);
+    return { book: next, chapter: dir > 0 ? nc[0] : nc[nc.length - 1] };
+  }
+
+  function updateReaderChapterNav() {
+    const nav = document.getElementById("reader-chapter-nav"), prev = document.getElementById("reader-prev-chapter"), next = document.getElementById("reader-next-chapter");
+    if (!nav) return;
+    const has = !!(app.book && app.chapter); nav.hidden = !has;
+    if (!has) return;
+    prev.disabled = !getAdjacentChapter(-1); next.disabled = !getAdjacentChapter(1);
+  }
+
+  function moveReaderChapter(dir) {
+    const t = getAdjacentChapter(dir); if (!t) return;
+    app.book = t.book; openReaderChapter(t.chapter); closeEnrichment();
+    const l = document.getElementById("read-left"); if (l) l.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  async function copyCurrentChapter() {
+    if (!app.book || !app.chapter) return;
+    const vs = app.bible[app.book][app.chapter], keys = sortedNumberKeys(vs), ref = `${app.book} ${app.chapter}`;
+    const out = `${ref}\n\n${keys.map((k) => `${k}. ${vs[k]}`).join("\n")}`;
+    try { await navigator.clipboard.writeText(out); } catch { fallbackCopy(out); }
+    toast(`Copied ${ref}`);
+  }
+
+  function onReaderMouseDown(e) {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const row = e.target.closest(".verse-row"); if (!row) return;
+    if (e.ctrlKey || e.metaKey) { copyVerses(parseInt(row.dataset.verse), parseInt(row.dataset.verse)); return; }
+    // No preventDefault: the browser runs native text selection so arbitrary
+    // sub-verse ranges can be highlighted. Track the press for click-to-open.
+    readerDownVerse = parseInt(row.dataset.verse);
+    readerDownX = e.clientX; readerDownY = e.clientY;
+  }
+  function onReaderMouseMove() { /* native selection handles dragging now */ }
+  function onReaderMouseUp(e) {
+    // A non-collapsed text selection inside the verse list = a highlight range.
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+      const r = sel.getRangeAt(0);
+      const vlist = document.getElementById("verse-list");
+      const scEl = r.startContainer.nodeType === 3 ? r.startContainer.parentElement : r.startContainer;
+      const ecEl = r.endContainer.nodeType === 3 ? r.endContainer.parentElement : r.endContainer;
+      if (vlist && vlist.contains(scEl) && vlist.contains(ecEl) && r.toString().trim()) {
+        readerDownVerse = null;
+        showHighlightBar(r);
+        return;
+      }
+    }
+    // Otherwise a plain click (no drag) opens enrichment for that verse.
+    if (readerDownVerse != null) {
+      const dx = e ? Math.abs(e.clientX - readerDownX) : 0, dy = e ? Math.abs(e.clientY - readerDownY) : 0;
+      if (dx <= 6 && dy <= 6) openEnrichment(app.book, app.chapter, String(readerDownVerse));
+      readerDownVerse = null;
+    }
+  }
+  function clearReaderSelection() {
+    readerDownVerse = null;
+    document.getElementById("reader-chapter")?.querySelectorAll(".verse-row").forEach((r) => r.classList.remove("selected", "sel-first", "sel-last"));
+    window.getSelection()?.removeAllRanges?.();
+  }
+
+  // ── READER TEXT HIGHLIGHT (sub-verse ranges for the Highlights feature) ──
+  // WIP: highlighting is disabled. Flip to true to re-enable the floating
+  // highlight bar + storage (single-click enrichment still works either way).
+  const HIGHLIGHTS_ENABLED = false;
+  let hlRange = null;
+
+  function verseAnchorAt(node, offset) {
+    const el = node.nodeType === 3 ? node.parentElement : node;
+    const row = el?.closest ? el.closest(".verse-row") : null;
+    if (!row) return null;
+    const body = row.querySelector(".verse-body");
+    let charOffset = 0;
+    if (body) {
+      let n = node, o = offset;
+      if (!body.contains(node)) { n = body; o = body.textContent.length; }
+      try {
+        const rr = document.createRange();
+        rr.selectNodeContents(body);
+        rr.setEnd(n, o);
+        charOffset = rr.toString().length;
+      } catch { charOffset = 0; }
+    }
+    return { verse: row.dataset.verse, offset: charOffset };
+  }
+
+  function describeSelection(range) {
+    const start = verseAnchorAt(range.startContainer, range.startOffset);
+    const end = verseAnchorAt(range.endContainer, range.endOffset);
+    const text = range.toString();
+    let ref = "";
+    if (app.book && app.chapter && start) {
+      ref = `${app.book} ${app.chapter}:${start.verse}` + (end && end.verse !== start.verse ? `-${end.verse}` : "");
+    }
+    return { start, end, text, ref };
+  }
+
+  function applyHighlight(range, color) {
+    const desc = describeSelection(range);
+    if (!desc.text.trim()) return;
+    app.highlights.push({
+      id: "hl-" + Date.now(),
+      ref: desc.ref, targetRef: desc.ref, text: desc.text, color,
+      start: desc.start, end: desc.end, createdAt: Date.now(),
+    });
+    // Wrap the overlap inside each verse-body (handles cross-verse ranges).
+    // Use absolute character offsets from the verse list's start so each
+    // body's boundary is unambiguous, and marks don't shift later offsets
+    // (wrapping preserves text length + order).
+    const doc = range.startContainer.ownerDocument || document;
+    const verseList = document.getElementById("verse-list");
+    if (verseList) {
+      const absOff = (node, offset) => {
+        const probe = doc.createRange();
+        probe.setStart(verseList, 0);
+        probe.setEnd(node, offset);
+        return probe.toString().length;
+      };
+      const rangeStart = absOff(range.startContainer, range.startOffset);
+      const rangeEnd = absOff(range.endContainer, range.endOffset);
+      verseList.querySelectorAll(".verse-row").forEach((row) => {
+        const body = row.querySelector(".verse-body");
+        if (!body) return;
+        const bodyStart = absOff(body, 0);
+        const bodyEnd = bodyStart + body.textContent.length;
+        const s = Math.max(rangeStart, bodyStart), e = Math.min(rangeEnd, bodyEnd);
+        if (e <= s) return;
+        const localStart = s - bodyStart, localEnd = e - bodyStart;
+        const txt = body.textContent;
+        const mark = doc.createElement("mark");
+        mark.className = "hl-" + color;
+        mark.textContent = txt.slice(localStart, localEnd);
+        body.textContent = "";
+        body.appendChild(doc.createTextNode(txt.slice(0, localStart)));
+        body.appendChild(mark);
+        body.appendChild(doc.createTextNode(txt.slice(localEnd)));
+      });
+    }
+    window.getSelection()?.removeAllRanges?.();
+    renderRecallHighlights();
+    toast("Highlight added");
+  }
+
+  function showHighlightBar(range) {
+    if (!HIGHLIGHTS_ENABLED) return;
+    hlRange = range;
+    const bar = document.getElementById("highlight-bar");
+    if (!bar) return;
+    bar.style.visibility = "hidden";
+    bar.classList.remove("hidden");
+    const rect = range.getBoundingClientRect();
+    const bw = bar.offsetWidth, bh = bar.offsetHeight;
+    let left = rect.left + (rect.width - bw) / 2;
+    left = Math.max(8, Math.min(left, window.innerWidth - bw - 8));
+    let top = rect.top - bh - 8;
+    if (top < 8) top = rect.bottom + 8;
+    bar.style.left = left + "px";
+    bar.style.top = top + "px";
+    bar.style.visibility = "";
+  }
+
+  function hideHighlightBar() {
+    document.getElementById("highlight-bar")?.classList.add("hidden");
+    hlRange = null;
+  }
+
+  function bindHighlightBar() {
+    const bar = document.getElementById("highlight-bar");
+    if (!bar) return;
+    bar.querySelectorAll(".hl-swatch").forEach((s) => s.addEventListener("click", () => {
+      if (!hlRange) return;
+      applyHighlight(hlRange, s.dataset.color);
+      hideHighlightBar();
+    }));
+    document.getElementById("hl-copy")?.addEventListener("click", () => {
+      if (!hlRange) return;
+      const txt = hlRange.toString();
+      if (navigator.clipboard?.writeText) navigator.clipboard.writeText(txt).then(() => toast("Copied")).catch(() => fallbackCopy(txt));
+      else fallbackCopy(txt);
+      hideHighlightBar();
+    });
+    document.getElementById("hl-dismiss")?.addEventListener("click", hideHighlightBar);
+    document.addEventListener("pointerdown", (e) => {
+      if (bar.classList.contains("hidden")) return;
+      if (bar.contains(e.target)) return;
+      hideHighlightBar();
+    });
+  }
+
+  async function copyVerses(lo, hi) {
+    const d = app.bible[app.book][app.chapter], lines = [];
+    for (let i = lo; i <= hi; i++) if (d[String(i)]) lines.push(d[String(i)]);
+    const ref = lo === hi ? `${app.book} ${app.chapter}:${lo}` : `${app.book} ${app.chapter}:${lo}-${hi}`;
+    const out = `\u201c${lines.join(" ")}\u201d \u2014 ${ref}`;
+    try { await navigator.clipboard.writeText(out); } catch { fallbackCopy(out); }
+    toast(`Copied ${ref}`); setTimeout(() => clearReaderSelection(), 900);
+  }
+
+  function fallbackCopy(t) { const a = document.createElement("textarea"); a.value = t; a.style.position = "fixed"; a.style.opacity = "0"; document.body.appendChild(a); a.select(); document.execCommand("copy"); a.remove(); }
+  function sortedNumberKeys(o) { return Object.keys(o || {}).sort((a, b) => Number(a) - Number(b)); }
+
+  // ── ENRICHMENT ──────────────────────────────────────────────
+  let enrichState = { book: null, chapter: null, verse: null };
+
+  // Both side panels host the same enrichment view. Sync the left copy from
+  // the right (canonical render target) after each update.
+  function syncEnrichment() {
+    const pairs = [["ref","ref"],["text","text"],["interlinear","interlinear"],["extra","extra"],["response","response"]];
+    for (const [s, d] of pairs) {
+      const src = document.getElementById("enrich-" + s), dst = document.getElementById("lenrich-" + d);
+      if (src && dst) dst.innerHTML = src.innerHTML;
+    }
+    const ss = document.getElementById("enrich-status"), ds = document.getElementById("lenrich-status");
+    if (ss && ds) { ds.textContent = ss.textContent; ds.className = ss.className; }
+    wireInterlinear(document.getElementById("lenrich-interlinear"));
+  }
+
+  function setAskButtons(fn) {
+    ["enrich-ask", "lenrich-ask"].forEach((id) => { const b = document.getElementById(id); if (b) fn(b); });
+  }
+
+  function openEnrichment(book, chapter, verse, preferredSide) {
+    enrichState = { book, chapter, verse };
+    const right = document.getElementById("read-right"), vs = app.bible[book][chapter], vt = vs[verse] || "", ref = `${book} ${chapter}:${verse}`;
+    document.getElementById("enrich-ref").textContent = ref;
+    document.getElementById("enrich-text").textContent = vt;
+    document.getElementById("enrich-interlinear").innerHTML = '<div class="interlinear-loading">Loading...</div>';
+    document.querySelectorAll(".word-detail").forEach((el) => { el.innerHTML = ""; el.style.display = "none"; });
+    document.getElementById("enrich-extra").innerHTML = "";
+    document.getElementById("enrich-response").innerHTML = "";
+    document.getElementById("enrich-status").textContent = "";
+    document.getElementById("enrich-status").className = "enrich-status";
+    document.querySelectorAll("#reader-chapter .verse-row").forEach((r) => r.classList.toggle("selected", r.dataset.verse === verse));
+    setAskButtons((b) => {
+      if (!app.online) { b.disabled = true; b.textContent = "Levi offline"; }
+      else { b.disabled = false; b.textContent = "Ask Levi about this verse"; }
+    });
+    // Populate both hosts. Where it becomes visible: a left-panel verse click
+    // pins it to the left panel in place; otherwise the left panel's Enrichment
+    // tab wins if it is already selected; only then does the right panel open.
+    const leftPanel = document.querySelector('.left-panel');
+    const leftTab = leftPanel?.querySelector('.panel-tab[data-panel="enrichment"]');
+    const leftOnEnrich = leftTab?.classList.contains("active");
+    const wantLeft = preferredSide === "left" || (preferredSide !== "right" && leftOnEnrich);
+    if (wantLeft) {
+      if (!leftOnEnrich) {
+        leftPanel?.querySelectorAll(".panel-tab").forEach((x) => x.classList.toggle("active", x.dataset.panel === "enrichment"));
+        leftPanel?.querySelectorAll(":scope > .panel-content").forEach((c) => c.classList.toggle("active", c.dataset.panel === "enrichment"));
+      }
+    } else {
+      right.classList.remove("hidden"); right.scrollTop = 0;
+      right.querySelectorAll(".panel-tab").forEach((x) => x.classList.toggle("active", x.dataset.panel === "enrichment"));
+      right.querySelectorAll(":scope > .panel-content").forEach((x) => x.classList.toggle("active", x.dataset.panel === "enrichment"));
+      updateEnrichToggle();
+    }
+    syncEnrichment();
+    updateEnrichmentNavButtons();
+    fetchEnrichment(book, chapter, verse);
+  }
+
+  function closeEnrichment() {
+    document.getElementById("read-right").classList.add("hidden");
+    document.querySelectorAll("#reader-chapter .verse-row.selected").forEach((r) => r.classList.remove("selected"));
+    enrichState = { book: null, chapter: null, verse: null }; updateEnrichmentNavButtons(); updateEnrichToggle();
+  }
+
+  // ── Enrichment pane pull-tab ─────────────────────────────────
+  function bindEnrichToggle() {
+    const et = document.getElementById("enrich-toggle");
+    if (!et) return;
+    et.addEventListener("click", () => {
+      const right = document.getElementById("read-right");
+      if (!right.classList.contains("hidden")) {
+        closeEnrichment();
+      } else if (enrichState.book) {
+        openEnrichment(enrichState.book, enrichState.chapter, enrichState.verse);
+      } else if (app.bible && typeof app.bible.then !== "function" && app.books.length) {
+        // No chapter open (book-grid mode) — default to the head of the canon.
+        openEnrichment(app.book || app.books[0], app.chapter || "1", "1");
+      }
+    });
+    updateEnrichToggle();
+  }
+
+  function updateEnrichToggle() {
+    const et = document.getElementById("enrich-toggle");
+    if (!et) return;
+    const open = !document.getElementById("read-right").classList.contains("hidden");
+    // The arrow shows the direction the pane will move on the next click.
+    et.textContent = open ? "\u276F" : "\u276E";
+    et.setAttribute("aria-label", open ? "Close study pane" : "Open study pane");
+    document.body.classList.toggle("enrich-open", open);
+  }
+
+  function getAdjacentVerse(dir) {
+    if (!enrichState.book || !enrichState.chapter || !enrichState.verse) return null;
+    const bi = app.books.indexOf(enrichState.book), chs = sortedNumberKeys(app.bible[enrichState.book]), ci = chs.indexOf(String(enrichState.chapter)), vs = sortedNumberKeys(app.bible[enrichState.book]?.[enrichState.chapter]), vi = vs.indexOf(String(enrichState.verse));
+    if (bi < 0 || ci < 0 || vi < 0) return null;
+    const same = vs[vi + dir]; if (same) return { book: enrichState.book, chapter: String(enrichState.chapter), verse: same };
+    const nc = chs[ci + dir];
+    if (nc) { const nvs = sortedNumberKeys(app.bible[enrichState.book][nc]); return { book: enrichState.book, chapter: nc, verse: dir > 0 ? nvs[0] : nvs[nvs.length - 1] }; }
+    const nb = app.books[bi + dir]; if (!nb) return null;
+    const nchs = sortedNumberKeys(app.bible[nb]), nch = dir > 0 ? nchs[0] : nchs[nchs.length - 1], nvs = sortedNumberKeys(app.bible[nb][nch]);
+    return { book: nb, chapter: nch, verse: dir > 0 ? nvs[0] : nvs[nvs.length - 1] };
+  }
+
+  function updateEnrichmentNavButtons() {
+    const disPrev = !getAdjacentVerse(-1), disNext = !getAdjacentVerse(1);
+    [["enrich-prev","lenrich-prev"],["enrich-next","lenrich-next"]].forEach(([a,b]) => {
+      const x = document.getElementById(a), y = document.getElementById(b);
+      const dis = a.includes("prev") ? disPrev : disNext;
+      if (x) x.disabled = dis; if (y) y.disabled = dis;
+    });
+  }
+
+  function moveEnrichmentVerse(dir) {
+    const t = getAdjacentVerse(dir); if (!t) return;
+    const changed = t.book !== app.book || t.chapter !== app.chapter;
+    if (t.book !== app.book) app.book = t.book;
+    if (changed) openReaderChapter(t.chapter);
+    openEnrichment(t.book, t.chapter, t.verse);
+    const row = document.getElementById(`v-${t.verse}`); if (row) row.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  async function fetchEnrichment(book, chapter, verse) {
+    const il = document.getElementById("enrich-interlinear");
+    try {
+      const res = await apiFetch(`/api/enrich?book=${encodeURIComponent(book)}&chapter=${chapter}&verse=${verse}`);
+      if (!res.ok) { il.innerHTML = '<div class="interlinear-loading">Unable to load verse data.</div>'; return; }
+      const data = await res.json(); renderInterlinear(data); renderExtraEnrichment(data); syncEnrichment();
+    } catch { il.innerHTML = '<div class="interlinear-loading">Verse data API unavailable.</div>'; syncEnrichment(); }
+  }
+
+  const tooltipPortal = document.createElement("div"); tooltipPortal.id = "iw-tooltip-portal"; document.body.appendChild(tooltipPortal);
+  let tooltipHideTimer = null;
+
+  function cleanDef(s) {
+    if (!s) return "";
+    s = s.replace(/\{L:([^<}]*)<[^}]*>\}/g, "$1").replace(/\{L:?([^<}]*)<[^}]*\}?/g, "$1").replace(/<SDBH:[^>]*>/g, "").replace(/^[HG]\d+\s*=\s*/, "").replace(/[\u2022\u25BA]/g, "\u2014").replace(/\s+/g, " ").trim();
+    return s;
+  }
+
+  function showTooltip(w) {
+    const d = w.dataset; if (!d.strongs && !d.meaning && !d.kjv && !d.domains) return;
+    let h = ""; if (d.strongs) h += `<div class="tt-strongs">${esc(d.strongs)}</div>`; if (d.meaning) h += `<div class="tt-meaning">${esc(d.meaning)}</div>`; if (d.glosses) h += `<div class="tt-gloss">${esc(d.glosses)}</div>`; if (d.kjv) h += `<div class="tt-kjv">KJV: ${esc(d.kjv)}</div>`; if (d.domains) h += `<div class="tt-domain">${esc(d.domains)}</div>`;
+    tooltipPortal.innerHTML = h; tooltipPortal.classList.add("visible");
+    const r = w.getBoundingClientRect(); tooltipPortal.style.left = "0px"; tooltipPortal.style.top = "0px";
+    const tw = tooltipPortal.offsetWidth, th = tooltipPortal.offsetHeight;
+    let x = r.left + r.width / 2 - tw / 2, y = r.top - th - 8;
+    if (x + tw > innerWidth - 8) x = innerWidth - tw - 8; if (x < 8) x = 8; if (y < 8) y = r.bottom + 8; if (y + th > innerHeight - 8) y = innerHeight - th - 8;
+    tooltipPortal.style.left = x + "px"; tooltipPortal.style.top = y + "px";
+  }
+  function hideTooltip() { tooltipPortal.classList.remove("visible"); }
+
+  function renderInterlinear(data) {
+    const el = document.getElementById("enrich-interlinear");
+    if (!data.words?.length) { el.innerHTML = ""; return; }
+    const lang = data.lang === "Hebrew" ? "Hebrew (OT)" : "Greek (NT)";
+    let h = `<div class="interlinear-header">${esc(lang)}</div><div class="interlinear-words">`;
+    for (const w of data.words) {
+      const def = w.defs?.[0], sdbh = w.sdbh, sn = w.strongs?.[0] || "", xl = def?.xlit || def?.translit || "", mg = cleanDef(sdbh?.definition || def?.def || ""), kj = cleanDef(def?.kjv || ""), gl = cleanDef(sdbh?.glosses?.join(", ") || ""), dm = sdbh?.domains?.join(", ") || "";
+      const a = []; if (sn) a.push(`data-strongs="${esc(sn)}"`); if (mg) a.push(`data-meaning="${esc(mg)}"`); if (gl) a.push(`data-glosses="${esc(gl)}"`); if (kj) a.push(`data-kjv="${esc(kj)}"`); if (dm) a.push(`data-domains="${esc(dm)}"`);
+      h += `<div class="iw-float" ${a.join(" ")}><span class="iw-original">${esc(w.text)}</span>${xl ? `<span class="iw-translit">${esc(xl)}</span>` : ""}</div>`;
+    }
+    h += `</div>`; el.innerHTML = h;
+    wireInterlinear(el);
+  }
+
+  function wireInterlinear(el) {
+    if (!el) return;
+    for (const fw of el.querySelectorAll(".iw-float")) {
+      fw.addEventListener("mouseenter", () => { clearTimeout(tooltipHideTimer); showTooltip(fw); });
+      fw.addEventListener("mouseleave", () => { tooltipHideTimer = setTimeout(hideTooltip, 80); });
+      fw.addEventListener("click", () => { hideTooltip(); openWordDetail(fw); });
+    }
+  }
+
+  let wordHost = "right";
+  function wdIdHost(base) { return (wordHost === "left" ? "lenrich-" : "") + base; }
+  function getWordDetail(host) {
+    const detailId = host === "left" ? "lenrich-word-detail" : "word-detail";
+    let c = document.getElementById(detailId);
+    if (!c) {
+      c = document.createElement("div");
+      c.id = detailId;
+      c.className = "word-detail";
+      const il = document.getElementById(host === "left" ? "lenrich-interlinear" : "enrich-interlinear");
+      if (il?.parentNode) il.parentNode.insertBefore(c, il.nextSibling);
+    }
+    return c;
+  }
+
+  function openWordDetail(w) {
+    // The detail opens IN the panel the word was tapped in — no cross-routing.
+    wordHost = w.closest(".left-panel") ? "left" : "right";
+    const d = w.dataset, sn = d.strongs || "", orig = w.querySelector(".iw-original")?.textContent || "", xl = w.querySelector(".iw-translit")?.textContent || "";
+    const sr = enrichState.book ? `${enrichState.book} ${enrichState.chapter}:${enrichState.verse}` : "";
+    app.activeWord = { original: orig, translit: xl, strongs: sn, meaning: d.meaning || "", glosses: d.glosses || "", kjv: d.kjv || "", domains: d.domains || "", sourceRef: sr };
+    document.querySelectorAll(".iw-float.active-word").forEach((e) => e.classList.remove("active-word")); w.classList.add("active-word");
+    document.querySelectorAll(".word-detail").forEach((el) => { el.style.display = "none"; });
+    const c = getWordDetail(wordHost);
+    const P = wordHost === "left" ? "lenrich-" : "";
+    let h = '<div class="wd-header">';
+    h += `<span class="wd-original">${esc(orig)}</span>`; if (xl) h += `<span class="wd-translit">${esc(xl)}</span>`; if (sn) h += `<span class="wd-strongs">${esc(sn)}</span>`;
+    h += '</div>'; if (d.meaning) h += `<div class="wd-meaning">${esc(d.meaning)}</div>`; if (d.glosses) h += `<div class="wd-glosses">${esc(d.glosses)}</div>`; if (d.kjv) h += `<div class="wd-kjv">KJV: ${esc(d.kjv)}</div>`; if (d.domains) h += `<div class="wd-domains">${esc(d.domains)}</div>`;
+    h += `<div class="wd-actions"><button id="${P}wd-add-card" type="button" class="wd-btn">Add Word Card</button><button id="${P}wd-ask-levi" type="button" class="wd-btn wd-btn-gold">Ask Levi about this word</button></div>`;
+    h += `<div id="${P}wd-related" class="wd-related"></div>`; c.innerHTML = h; c.style.display = "block";
+    document.getElementById(P + "wd-add-card")?.addEventListener("click", addActiveWordCard);
+    document.getElementById(P + "wd-ask-levi")?.addEventListener("click", askEnrichWord);
+    if (sn) fetchRelated(sn);
+  }
+
+  async function addActiveWordCard() {
+    const w = app.activeWord; if (!w?.original) return;
+    const front = `${w.original}${w.translit ? ` (${w.translit})` : ""}`;
+    const bp = [w.meaning || w.glosses, w.strongs, w.sourceRef].filter(Boolean);
+    const lexical = { original: w.original, transliteration: w.translit, strongs: w.strongs, meaning: w.meaning, glosses: w.glosses, kjv: w.kjv, domains: w.domains, sourceRef: w.sourceRef, hidden: false };
+    const rec = await window.RitualData.createFlashcard({ kind: "word", front, back: bp.join(" - "), lexical, extra: { hideLexicalPayload: false }, sourceRef: w.sourceRef, tags: ["word"] });
+    if (rec) { app.flashcards.unshift(rec); renderRecallWords(); toast("Word card saved"); }
+  }
+
+  async function fetchRelated(sn) {
+    const el = document.getElementById(wdIdHost("wd-related")); if (!el) return;
+    el.innerHTML = '<div class="wd-related-loading">Loading...</div>';
+    try { const r = await apiFetch(`/api/related?strongs=${encodeURIComponent(sn)}`); if (!r.ok) { el.innerHTML = ""; return; } const d = await r.json(); renderRelated(d.related || [], el); } catch { el.innerHTML = ""; }
+  }
+
+  function renderRelated(words, container) {
+    if (!words.length) { container.innerHTML = ""; return; }
+    let h = '<div class="wd-related-header">Related by Root</div><div class="wd-related-words">';
+    for (const w of words) {
+      const def = cleanDef(w.def || ""), kj = cleanDef(w.kjv || ""), gl = (w.glosses || []).join(", "), xl = w.xlit || w.translit || "";
+      h += '<div class="wd-related-word"'; if (w.strongs) h += ` data-strongs="${esc(w.strongs)}"`; if (def) h += ` data-meaning="${esc(def)}"`; if (kj) h += ` data-kjv="${esc(kj)}"`; if (gl) h += ` data-glosses="${esc(gl)}"`; h += '>';
+      h += `<span class="wd-rw-lemma">${esc(w.lemma || "")}</span>`; if (xl) h += ` <span class="wd-rw-translit">${esc(xl)}</span>`; if (w.strongs) h += ` <span class="wd-rw-strongs">${esc(w.strongs)}</span>`;
+      if (def) h += `<div class="wd-rw-def">${esc(def)}</div>`; if (gl) h += `<div class="wd-rw-glosses">${esc(gl)}</div>`; h += '</div>';
+    }
+    h += '</div>'; container.innerHTML = h;
+    for (const rw of container.querySelectorAll(".wd-related-word[data-strongs]")) {
+      rw.addEventListener("click", () => {
+        const sn = rw.dataset.strength; let det = document.getElementById(wdIdHost("word-detail")); if (!det) return;
+        const orig = rw.querySelector(".wd-rw-lemma")?.textContent || "", xl = rw.querySelector(".wd-rw-translit")?.textContent || "";
+        let h = '<div class="wd-header">'; h += `<span class="wd-original">${esc(orig)}</span>`; if (xl) h += `<span class="wd-translit">${esc(xl)}</span>`; h += `<span class="wd-strongs">${esc(sn)}</span></div>`;
+        if (rw.dataset.meaning) h += `<div class="wd-meaning">${esc(rw.dataset.meaning)}</div>`; if (rw.dataset.glosses) h += `<div class="wd-glosses">${esc(rw.dataset.glosses)}</div>`; if (rw.dataset.kjv) h += `<div class="wd-kjv">KJV: ${esc(rw.dataset.kjv)}</div>`;
+        h += `<div id="${wdIdHost('wd-related')}" class="wd-related"></div>`; det.innerHTML = h; fetchRelated(sn);
+      });
+    }
+  }
+
+  function renderExtraEnrichment(data) {
+    const el = document.getElementById("enrich-extra"); let h = "";
+    if (data.sahd?.length) for (const s of data.sahd) {
+      h += '<div class="enrich-extra-section">'; h += `<div class="enrich-extra-label">${esc(s.word)} \u2014 ${esc(s.english)}</div>`;
+      if (s.conclusion) h += `<div class="enrich-extra-text">${esc(s.conclusion)}</div>`;
+      if (s.cultural) h += `<div class="enrich-extra-text" style="margin-top:8px;color:rgba(160,175,210,0.55)"><em>Cultural:</em> ${esc(s.cultural)}</div>`;
+      if (s.ane_function) h += `<div class="enrich-extra-text" style="margin-top:6px;color:rgba(160,175,210,0.5)"><em>ANE function:</em> ${esc(s.ane_function)}</div>`;
+      if (s.fields?.length) { h += '<div class="enrich-extra-fields">'; for (const f of s.fields) h += `<span class="enrich-field-tag">${esc(f)}</span>`; h += '</div>'; }
+      if (s.cognates?.length) { h += '<div class="enrich-extra-text" style="margin-top:8px;font-size:12px;color:rgba(140,155,190,0.5)">' + s.cognates.map((c) => `${esc(c.language)}: <em>${esc(c.word)}</em> "${esc(c.meaning || "")}"`).join(" \u00B7 ") + '</div>'; }
+      h += '</div>';
+    }
+    el.innerHTML = h;
+  }
+
+  async function askLeviVerse() {
+    if (!enrichState.book || !enrichState.verse) return;
+    if (!app.online) { toast("Levi offline."); return; }
+    const ref = `${enrichState.book} ${enrichState.chapter}:${enrichState.verse}`, text = app.bible[enrichState.book][enrichState.chapter][enrichState.verse];
+    const status = document.getElementById("enrich-status"), resp = document.getElementById("enrich-response");
+    setAskButtons((b) => { b.disabled = true; b.textContent = "Levi is studying..."; b.classList.add("generating"); });
+    status.textContent = "This takes 30-60 seconds"; status.className = "enrich-status generating"; resp.innerHTML = ""; syncEnrichment();
+    try {
+      let res = await relayFetch("/verse", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, text, mode: app.leviMode }) });
+      // Relay hasn't picked up /verse yet (or is down) — fall back to Vercel.
+      if (res.status === 404 || res.status === 503) {
+        res = await apiFetch("/api/verse", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, text }) });
+      }
+      if (res.status === 503) { app.online = false; status.textContent = ""; setAskButtons((b) => { b.classList.remove("generating"); b.textContent = "Levi offline"; }); syncEnrichment(); toast("Levi offline."); return; }
+      if (!res.ok) { const err = await res.json().catch(() => ({})); status.textContent = err.error || "failed"; setAskButtons((b) => { b.classList.remove("generating"); b.disabled = false; b.textContent = "Ask Levi about this verse"; }); syncEnrichment(); setTimeout(() => { status.textContent = ""; syncEnrichment(); }, 4000); return; }
+      status.textContent = ""; status.className = "enrich-status"; setAskButtons((b) => b.classList.remove("generating"));
+      resp.innerHTML = "";
+      let md = "";
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        md += dec.decode(value, { stream: true });
+        resp.innerHTML = renderMarkdownWithStudyCards(md); syncEnrichment();
+      }
+      hydrateStudyCards(resp); syncEnrichment();
+      setAskButtons((b) => { b.disabled = false; b.textContent = "Ask Levi about this verse"; }); syncEnrichment();
+    } catch { status.textContent = "connection failed"; setAskButtons((b) => { b.classList.remove("generating"); b.disabled = false; b.textContent = "Ask Levi about this verse"; }); syncEnrichment(); setTimeout(() => { status.textContent = ""; syncEnrichment(); }, 4000); }
+  }
+
+  async function askEnrichWord() {
+    const w = app.activeWord;
+    if (!w || (!w.strongs && !w.original)) return;
+    const ref = w.sourceRef || (enrichState.book ? `${enrichState.book} ${enrichState.chapter}:${enrichState.verse}` : "");
+    const status = document.getElementById("enrich-status"), resp = document.getElementById("enrich-response");
+    if (!resp) return;
+    status.textContent = "Levi is studying this word…"; status.className = "enrich-status generating"; resp.innerHTML = ""; syncEnrichment();
+    try {
+      const res = await relayFetch("/word", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ surface: w.original, translit: w.translit, strongs: w.strongs, gloss: w.kjv || w.glosses || "", definition: w.meaning || "", domains: (w.domains || "").split(",").map((s) => s.trim()).filter(Boolean), ref, mode: app.leviMode }) });
+      if (res.status === 503) { app.online = false; status.textContent = ""; status.className = "enrich-status"; toast("Levi offline."); return; }
+      if (!res.ok) { const e = await res.json().catch(() => ({})); status.textContent = e.error || "failed"; status.className = "enrich-status"; syncEnrichment(); setTimeout(() => { status.textContent = ""; syncEnrichment(); }, 4000); return; }
+      status.textContent = ""; status.className = "enrich-status";
+      const reader = res.body.getReader(); const dec = new TextDecoder(); let md = "";
+      for (;;) { const { done, value } = await reader.read(); if (done) break; md += dec.decode(value, { stream: true }); resp.innerHTML = renderMarkdownWithStudyCards(md); syncEnrichment(); }
+      hydrateStudyCards(resp); syncEnrichment();
+    } catch { status.textContent = "connection failed"; status.className = "enrich-status"; syncEnrichment(); }
+  }
+
+  // ── MOTION / AUDIO / VIZ ────────────────────────────────────
+  function bindMotion() {
+    window.addEventListener("deviceorientation", (e) => { if (e.beta == null || e.gamma == null) return; app.gyro.tx = clamp(e.gamma / 35, -1, 1); app.gyro.ty = clamp(e.beta / 45, -1, 1); app.gyro.tz = clamp((e.alpha || 0) / 180 - 1, -1, 1); }, true);
+    window.addEventListener("pointermove", (e) => { app.gyro.tx = (e.clientX / Math.max(1, innerWidth) - 0.5) * 2; app.gyro.ty = (e.clientY / Math.max(1, innerHeight) - 0.5) * 2; }, { passive: true });
+  }
+  function tickGyro() { app.gyro.x += (app.gyro.tx - app.gyro.x) * 0.06; app.gyro.y += (app.gyro.ty - app.gyro.y) * 0.06; app.gyro.z += (app.gyro.tz - app.gyro.z) * 0.04; }
+  function makeLayers() { return Array.from({ length: 2 + Math.floor(Math.random() * 3) }, () => [Math.random() * 20 - 10, Math.random() * 20 - 10, 0.15 + Math.random() * 0.5]); }
+
+  function startVideoBackground() {
+    const video = document.getElementById("bg-video"), ambient = document.getElementById("ambient-canvas"), viz = document.getElementById("viz-canvas");
+    if (ambient) ambient.style.display = "none"; if (viz) viz.style.display = "none"; if (!video) return;
+    if (!video.querySelector("source")) { const s = document.createElement("source"); s.src = "media/ritual-bg-placeholder.mp4"; s.type = "video/mp4"; video.appendChild(s); video.load(); }
+    video.muted = true; video.play().catch(() => {});
+    requestAnimationFrame(function loop() { tickGyro(); video.style.transform = `translate3d(${app.gyro.x * 16}px, ${app.gyro.y * 10}px, 0) scale(1.06)`; requestAnimationFrame(loop); });
+  }
+
+  function startWebGL() {
+    const canvas = document.getElementById("ambient-canvas"), video = document.getElementById("bg-video");
+    if (video) video.style.display = "none"; if (canvas) { canvas.hidden = false; canvas.style.display = "block"; }
+    const gl = canvas.getContext("webgl2", { alpha: false, antialias: true, powerPreference: "high-performance" }); if (!gl) return;
+    const program = makeProgram(gl, VS, FS), buffer = gl.createBuffer();
+    const pos = gl.getAttribLocation(program, "a_position");
+    const loc = ["u_resolution","u_time","u_gyro","u_seed","u_warmth","u_tendrils","u_particles","u_count"].reduce((a, n) => (a[n] = gl.getUniformLocation(program, n), a), {});
+    loc.u_layers = gl.getUniformLocation(program, "u_layers[0]");
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,1,1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(pos); gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
+    requestAnimationFrame(function frame(ms) {
+      const dpr = Math.min(2, devicePixelRatio || 1), w = Math.floor(innerWidth * dpr), h = Math.floor(innerHeight * dpr);
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+      tickGyro(); const v = gardenVisual(), layers = new Float32Array(12); app.layers.forEach((l, i) => layers.set(l, i * 3));
+      gl.viewport(0, 0, w, h); gl.useProgram(program);
+      gl.uniform2f(loc.u_resolution, w, h); gl.uniform1f(loc.u_time, ms * 0.001); gl.uniform3f(loc.u_gyro, app.gyro.x, app.gyro.y, app.gyro.z); gl.uniform1f(loc.u_seed, app.seed);
+      gl.uniform1f(loc.u_warmth, v.warmth); gl.uniform1f(loc.u_tendrils, v.tendrils); gl.uniform1f(loc.u_particles, v.particles); gl.uniform1i(loc.u_count, app.layers.length); gl.uniform3fv(loc.u_layers, layers);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); requestAnimationFrame(frame);
+    });
+  }
+
+  const VS = `#version 300 es\nin vec2 a_position; out vec2 v_uv; void main(){v_uv=a_position*.5+.5;gl_Position=vec4(a_position,0,1);}`;
+  const FS = `#version 300 es\nprecision highp float;\nin vec2 v_uv; out vec4 outColor;\nuniform vec2 u_resolution; uniform float u_time; uniform vec3 u_gyro;\nuniform float u_seed,u_warmth,u_tendrils,u_particles; uniform int u_count; uniform vec3 u_layers[4];\n#define TAU 6.28318530718\nfloat hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}\nfloat noise(vec2 p){vec2 i=floor(p),f=fract(p),u=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),u.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),u.x),u.y);}\nfloat fbm(vec2 p){float v=0.,a=.5;for(int i=0;i<6;i++){v+=noise(p)*a;p=mat2(1.6,1.2,-1.2,1.6)*p;a*=.5;}return v;}\nfloat sdBox(vec2 p,vec2 b){vec2 d=abs(p)-b;return length(max(d,0.))+min(max(d.x,d.y),0.);}\nfloat armDist(float wa,float na){return acos(cos(wa*na))/3.14159;}\nvoid main(){\nfloat asp=u_resolution.x/max(u_resolution.y,1.);vec2 uv=v_uv;vec2 p=(uv-.5)*vec2(asp,1.);\nvec2 ep=u_gyro.xy*vec2(.09,-.07);vec2 q=p-ep;float r=length(q);float theta=atan(q.y,q.x);float t=u_time*.32;\nvec3 col=mix(vec3(.002,.004,.012),vec3(.004,.009,.022),smoothstep(0.,.9,r));\nfloat w1=fbm(q*2.8+vec2(-t*.7,t*.18)+u_seed*.07);float w2=fbm(q*4.2+vec2(w1*1.2,-t*.32+w1*.8));\nfloat wt=theta+(w1-.47)*3.2*(r*.55+.45);float arms=floor(mix(2.,14.,clamp(u_warmth,0.,1.)));float arc=TAU/arms;\nfloat ad=armDist(wt,arms);float width=mix(12.,45.,w2);float primary=exp(-ad*ad*width)*smoothstep(.92,.02,r)*smoothstep(0.,.05,r);\nprimary*=.55+.45*sin(t*2.6+r*13.-w1*4.8);\nfloat arms2=floor(arms*2.6);float wt2=theta+(w2-.48)*4.2*(r*.45+.3);float ad2=armDist(wt2,arms2);\nfloat secondary=exp(-ad2*ad2*55.)*smoothstep(.55,.0,r)*.6;secondary*=.3+.7*sin(t*5.2+r*24.+w2*9.);\nfloat micro=exp(-ad*ad*200.)*smoothstep(.42,.0,r)*.4;micro*=smoothstep(.955,1.,noise(q*16.+t*2.2));\nfloat allT=primary+secondary+micro;\nvec3 tc=mix(vec3(.04,.28,.82),vec3(.35,.88,1.),clamp(primary*2.5,0.,1.));tc=mix(tc,vec3(.92,.97,1.),clamp(primary*6.,0.,1.));\ncol+=tc*allT*u_warmth*2.6;\nfloat haze=exp(-ad*ad*1.5)*smoothstep(.62,.0,r)*.09;col+=vec3(.02,.14,.52)*haze*u_warmth;\nfloat burst=exp(-r*6.5)*(.55+.45*sin(t*3.4));col+=vec3(.6,.92,1.)*burst*u_warmth*2.;col+=vec3(1.)*exp(-r*28.)*u_warmth;\nvec2 lc=vec2(noise(vec2(t*.045,u_seed))-.5,noise(vec2(u_seed+7.,t*.04))-.5)*.22+ep;\nfloat ld=length((uv-.5)*vec2(asp,1.)-lc);col+=mix(vec3(.01,.1,.35),vec3(.05,.25,.65),u_warmth)*exp(-ld*ld*3.2)*.3;\nvec2 cp=q+u_gyro.xy*.045;float cx=min(sdBox(cp,vec2(.03,.38)),sdBox(cp-vec2(0.,.075),vec2(.19,.03)));\ncol+=vec3(.2,.58,.98)*exp(-abs(cx)*38.)*(.07+u_warmth*.11);\ncol*=.88+.12*sin(t*1.5+r*2.2);col*=smoothstep(1.08,.15,length(p))*.75+.25;\noutColor=vec4(col,1.);}`;
+
+  function makeProgram(gl, vs, fs) { const p = gl.createProgram(), v = shader(gl, gl.VERTEX_SHADER, vs), f = shader(gl, gl.FRAGMENT_SHADER, fs); gl.attachShader(p, v); gl.attachShader(p, f); gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p)); return p; }
+  function shader(gl, type, source) { const s = gl.createShader(type); gl.shaderSource(s, source); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+
+  function startViz() {
+    // Butterchurn is benched (operator: custom shader only). The ambient
+    // WebGL canvas is the one true background; this hook stays dormant for
+    // the day audio-reactive visuals return.
+    if (!useVideoBg && isProducer) startWebGLOnly();
+  }
+
+  function startWebGLOnly() {
+    // The custom shader path (ambient-canvas) is already started in init();
+    // nothing to do here — kept as the explicit "shader-only" seam.
+  }
+
+  function startBgProducer() {
+    if (app.bgProducerStarted) return; app.bgProducerStarted = true;
+    const ambient = document.getElementById("ambient-canvas"), viz = document.getElementById("viz-canvas"); if (!ambient) return;
+    const comp = document.createElement("canvas"), ctx = comp.getContext("2d"); let pushing = false;
+    setInterval(() => {
+      if (pushing || !ambient.width || !ambient.height) return;
+      const scale = Math.min(1, 960 / ambient.width, 540 / ambient.height);
+      comp.width = Math.max(1, Math.floor(ambient.width * scale)); comp.height = Math.max(1, Math.floor(ambient.height * scale));
+      ctx.drawImage(ambient, 0, 0, comp.width, comp.height);
+      if (viz?.width > 0 && viz?.height > 0 && app.viz) { ctx.globalCompositeOperation = "screen"; ctx.globalAlpha = 0.35; ctx.drawImage(viz, 0, 0, comp.width, comp.height); ctx.globalCompositeOperation = "source-over"; ctx.globalAlpha = 1.0; }
+      pushing = true; comp.toBlob((blob) => { if (blob) fetch("/api/bg/push", { method: "POST", body: blob }).catch(() => {}); pushing = false; }, "image/jpeg", 0.65);
+    }, 150);
+  }
+
+  function startBgConsumer() {
+    const ambient = document.getElementById("ambient-canvas"), vizCanvas = document.getElementById("viz-canvas");
+    if (ambient) ambient.style.display = "none"; if (vizCanvas) vizCanvas.style.display = "none";
+    const img = document.createElement("img"); img.id = "bg-stream"; img.alt = ""; document.body.insertBefore(img, document.body.firstChild);
+    img.src = apiUrl(`/api/bg/stream?ts=${Date.now()}`);
+    let polling = false, fallbackTimer = null;
+    function startFallback() { if (fallbackTimer) return; fallbackTimer = setInterval(poll, 250); poll(); }
+    async function poll() { if (polling) return; polling = true; try { const r = await apiFetch(`/api/bg/frame?ts=${Date.now()}`, { cache: "no-store" }); if (r.ok && r.status === 200) { const b = await r.blob(), u = URL.createObjectURL(b), prev = img.src; img.src = u; if (prev?.startsWith("blob:")) URL.revokeObjectURL(prev); } } catch {} polling = false; }
+    img.onerror = startFallback; setTimeout(() => { if (!img.complete || !img.naturalWidth) startFallback(); }, 2500);
+    requestAnimationFrame(function loop() { tickGyro(); img.style.transform = `translate3d(${app.gyro.x * 18}px, ${app.gyro.y * 12}px, 0) scale(1.06)`; requestAnimationFrame(loop); });
+  }
+
+  function gardenVisual() { return FIXED_VISUAL; }
+  function todayKey() { const d = new Date(); return `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,"0")}-${String(d.getUTCDate()).padStart(2,"0")}`; }
+  function queryCount() { const s = JSON.parse(localStorage.getItem("levi.queries") || "{}"), k = todayKey(); return { count: s[k] || 0, k }; }
+  function bumpQuery() { const { count, k } = queryCount(); const d = {}; d[k] = count + 1; localStorage.setItem("levi.queries", JSON.stringify(d)); }
+  function queryLimitReached() { return queryCount().count >= DAILY_QUERY_LIMIT; }
+
+  // ── STUDIES ─────────────────────────────────────────────────
+  const studies = { list: [], active: null, notes: null, notesDirty: false };
+
+  async function loadStudies() {
+    try { const r = await apiFetch("/api/studies"); if (r.ok) studies.list = await r.json(); } catch {}
+    renderRecallStudies();
+  }
+
+  async function openStudy(meta) {
+    const content = document.getElementById("study-focus-content"), title = document.getElementById("study-focus-title");
+    if (!content || !title) return;
+    let md; try { const r = await apiFetch(`/api/study/${meta.id}`); md = await r.text(); } catch { return; }
+    studies.active = meta; studies.notes = null; studies.notesDirty = false;
+    title.textContent = meta.title || meta.id;
+    content.innerHTML = renderMarkdown(md);
+    content.scrollTop = 0;
+    focus.setFocus("study", meta);
+    await loadNotes(meta.id);
+  }
+
+  function isTableSep(t) {
+    const cells = t.replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim()).filter(Boolean);
+    return cells.length >= 1 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+  }
+  function splitTableRow(t) {
+    return t.replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  }
+
+  function renderMarkdown(md) {
+    const lines = String(md || "").split("\n"); let html = "", inList = null;
+    const closeList = () => { if (inList) { html += inList === "ul" ? "</ul>" : "</ol>"; inList = null; } };
+    for (let i = 0; i < lines.length; i++) {
+      const t = lines[i].trim();
+      // Markdown table: a |header| row followed by a |---|---| separator.
+      if (t.startsWith("|") && i + 1 < lines.length && isTableSep(lines[i + 1].trim())) {
+        closeList();
+        const head = splitTableRow(t);
+        html += '<table class="md-table"><thead><tr>';
+        for (const c of head) html += `<th>${inlineFormat(c)}</th>`;
+        html += '</tr></thead><tbody>';
+        i += 2;
+        while (i < lines.length && lines[i].trim().startsWith("|")) {
+          const cells = splitTableRow(lines[i].trim());
+          html += '<tr>';
+          for (const c of cells) html += `<td>${inlineFormat(c)}</td>`;
+          html += '</tr>';
+          i++;
+        }
+        html += '</tbody></table>';
+        i--;
+        continue;
+      }
+      if (!t) { closeList(); continue; }
+      if (/^-{3,}$/.test(t)) { closeList(); continue; }
+      if (t.startsWith("# ")) { closeList(); html += `<div class="study-title">${inlineFormat(t.slice(2))}</div>`; continue; }
+      if (t.startsWith("## ")) { closeList(); html += `<div class="study-heading">${inlineFormat(t.slice(3))}</div>`; continue; }
+      if (t.startsWith("### ")) { closeList(); html += `<div class="study-heading" style="font-size:15px">${inlineFormat(t.slice(4))}</div>`; continue; }
+      if (t.startsWith("> ")) { closeList(); html += `<div class="study-query">${inlineFormat(t.slice(2))}</div>`; continue; }
+      const lm = t.match(/^(\d+)\.\s+(.+)/);
+      if (lm) { if (inList !== "ol") { closeList(); html += '<ol class="study-synth">'; inList = "ol"; } html += `<li class="study-synth-point">${inlineFormat(lm[2])}</li>`; continue; }
+      const um = t.match(/^[-*]\s+(.+)/);
+      if (um) { if (inList !== "ul") { closeList(); html += '<ul class="study-synth">'; inList = "ul"; } html += `<li class="study-synth-point">${inlineFormat(um[1])}</li>`; continue; }
+      closeList();
+      html += `<div class="study-body">${inlineFormat(t)}</div>`;
+    }
+    closeList();
+    return html;
+  }
+
+  function mdEsc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+  // Escape FIRST, then add our own tags — model content can never inject HTML.
+  function inlineFormat(t) { return mdEsc(t).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/\*(.+?)\*/g, '<em>$1</em>').replace(/`(.+?)`/g, '<code>$1</code>'); }
+
+  // Levi's saved studies arrive as [[study:UUID|Title]] markers — swap them for
+  // expandable/copyable/downloadable cards after the markdown pass.
+  function renderMarkdownWithStudyCards(md) {
+    const cards = [];
+    const text = String(md || "").replace(/\[\[study:([0-9a-fA-F-]{36})\|([^\]\n]*)\]\]/g, (_, id, title) => {
+      cards.push({ id, title });
+      return `\u0001SC${cards.length - 1}\u0001`;
+    });
+    return renderMarkdown(text).replace(/\u0001SC(\d+)\u0001/g, (_, i) => {
+      const c = cards[Number(i)];
+      return `<div class="study-link-card" data-study-id="${c.id}" data-study-title="${esc(c.title)}"></div>`;
+    });
+  }
+
+  function hydrateStudyCards(root) {
+    if (!root) return;
+    root.querySelectorAll(".study-link-card").forEach((card) => {
+      if (card.dataset.hydrated) return;
+      card.dataset.hydrated = "1";
+      const id = card.dataset.studyId, title = card.dataset.studyTitle || "Study";
+      card.innerHTML = `<div class="slc-main"><div class="slc-doc" aria-hidden="true"><span class="slc-yod">י</span><span class="slc-lines"><i></i><i></i><i></i><i></i><i></i></span></div><div class="slc-actions"><button type="button" class="slc-btn" data-act="expand">Expand</button><button type="button" class="slc-btn" data-act="copy">Copy</button><button type="button" class="slc-btn" data-act="download">Download</button><button type="button" class="slc-btn" data-act="goto">Go to</button></div></div><div class="slc-title">${esc(title)}</div><div class="slc-body hidden"></div>`;
+      const body = card.querySelector(".slc-body");
+      card.querySelector('[data-act="expand"]').addEventListener("click", async () => {
+        body.classList.toggle("hidden");
+        card.classList.toggle("expanded", !body.classList.contains("hidden"));
+        if (body.dataset.loaded || body.classList.contains("hidden")) return;
+        body.dataset.loaded = "1";
+        body.innerHTML = '<div class="levi-empty">Loading\u2026</div>';
+        try {
+          const r = await apiFetch(`/api/study/${id}`);
+          body.innerHTML = renderMarkdown(await r.text());
+        } catch { body.innerHTML = '<div class="levi-empty">Could not load this study.</div>'; }
+      });
+      card.querySelector('[data-act="copy"]').addEventListener("click", async () => {
+        try {
+          const r = await apiFetch(`/api/study/${id}`);
+          const md = await r.text();
+          if (navigator.clipboard?.writeText) navigator.clipboard.writeText(md).then(() => toast("Study copied")).catch(() => fallbackCopy(md));
+          else fallbackCopy(md);
+        } catch { toast("Could not copy"); }
+      });
+      card.querySelector('[data-act="download"]').addEventListener("click", async () => {
+        try {
+          const r = await apiFetch(`/api/study/${id}`);
+          const md = await r.text();
+          const name = String(title).replace(/[^\w-]+/g, "_").slice(0, 60) || "study";
+          const blob = new Blob([md], { type: "text/markdown" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url; a.download = `${name}.md`; a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        } catch { toast("Could not download"); }
+      });
+      card.querySelector('[data-act="goto"]').addEventListener("click", async () => {
+        try {
+          await loadStudies();
+          const meta = studies.list.find((s) => s.id === id);
+          if (!meta) { toast("Study not found in your list"); return; }
+          document.querySelector('.panel-tab[data-panel="studies"]')?.click();
+          openStudy(meta);
+        } catch { toast("Could not open the study"); }
+      });
+    });
+  }
+
+  function closeStudy() { if (studies.notesDirty && studies.active) saveNotes(studies.active.id); focus.clearFocus(); studies.active = null; studies.notes = null; studies.notesDirty = false; }
+
+  async function loadNotes(id) { try { const r = await apiFetch(`/api/study/${id}/notes`); studies.notes = await r.text(); renderNotes(studies.notes); } catch {} }
+
+  function renderNotes(md) {
+    const sections = md.split(/^## /m);
+    for (const sec of sections) { const lines = sec.split("\n"), header = lines[0].trim().toLowerCase(), body = lines.slice(1).join("\n").trim();
+      const map = { thoughts: "notes-thoughts", resources: "notes-resources", structure: "notes-structure", tangents: "notes-tangents" };
+      const el = document.getElementById(map[header]); if (el) el.innerHTML = mdEsc(body);
+    }
+  }
+
+  function collectNotes() {
+    const g = (id) => document.getElementById(id)?.innerText || "";
+    return `# Notes\n\n## Thoughts\n\n${g("notes-thoughts")}\n\n## Resources\n\n${g("notes-resources")}\n\n## Structure\n\n${g("notes-structure")}\n\n## Tangents\n\n${g("notes-tangents")}\n`;
+  }
+
+  async function saveNotes(id) {
+    const md = collectNotes();
+    try { await apiFetch(`/api/study/${id}/notes`, { method: "PUT", headers: { "Content-Type": "text/markdown" }, body: md }); studies.notes = md; studies.notesDirty = false;
+      const ind = document.getElementById("notes-saved-indicator"); if (ind) { ind.textContent = "Saved"; ind.style.opacity = "1"; setTimeout(() => { if (ind) ind.style.opacity = "0"; }, 2000); }
+    } catch {}
+  }
+
+  function bindStudyNotes() {
+    // Notes toggle in study focus header
+    const notesToggle = document.getElementById("study-focus-notes-toggle");
+    const notesPanel = document.getElementById("study-focus-notes");
+    const notesSave = document.getElementById("study-notes-save");
+    const notesHide = document.getElementById("study-notes-toggle");
+    
+    if (notesToggle && notesPanel) {
+      notesToggle.addEventListener("click", () => {
+        notesPanel.classList.toggle("hidden");
+        const showing = !notesPanel.classList.contains("hidden");
+        notesToggle.textContent = showing ? "Hide Notes" : "Notes";
+      });
+    }
+    if (notesHide && notesPanel) {
+      notesHide.addEventListener("click", () => {
+        notesPanel.classList.add("hidden");
+        if (notesToggle) notesToggle.textContent = "Notes";
+      });
+    }
+    if (notesSave) {
+      notesSave.addEventListener("click", () => { if (studies.active) saveNotes(studies.active.id); });
+    }
+    document.querySelectorAll(".notes-section-editor").forEach((el) => {
+      el.addEventListener("input", () => {
+        studies.notesDirty = true;
+        const ind = document.getElementById("notes-saved-indicator");
+        if (ind) ind.textContent = "Unsaved";
+      });
+    });
+  }
+
+  function bindQueryBar() {
+    const input = document.getElementById("query-input"), status = document.getElementById("query-status");
+    if (!input) return;
+    input.addEventListener("keydown", async (e) => {
+      if (e.key !== "Enter") return; const q = input.value.trim(); if (!q || status.classList.contains("generating")) return;
+      if (!app.online) { toast("Levi offline."); return; }
+      if (queryLimitReached()) { toast("Daily limit (6). Resets midnight UTC."); input.disabled = true; input.placeholder = "Daily limit reached."; return; }
+      input.blur(); status.textContent = "generating"; status.classList.add("generating");
+      try {
+        const res = await apiFetch("/api/study", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: q }) });
+        if (res.status === 503) { app.online = false; status.textContent = ""; status.classList.remove("generating"); toast("Levi offline."); return; }
+        if (!res.ok) { const err = await res.json().catch(() => ({})); status.textContent = err.error || "failed"; status.classList.remove("generating"); setTimeout(() => { status.textContent = ""; }, 4000); return; }
+        bumpQuery(); const meta = await res.json(); status.textContent = ""; status.classList.remove("generating"); input.value = "";
+        studies.list.push({ id: meta.id, title: meta.title, date: meta.date, query: meta.query, file: meta.file, mtime: Date.now() / 1000 });
+        renderRecallStudies(); openStudy(studies.list[studies.list.length - 1]);
+      } catch { status.textContent = "connection failed"; status.classList.remove("generating"); setTimeout(() => { status.textContent = ""; }, 4000); }
+    });
+  }
+
+  // ── UTILITIES ───────────────────────────────────────────────
+  function toast(message, ms = 2200) { document.querySelector(".toast")?.remove(); const el = document.createElement("div"); el.className = "toast no-shimmer"; el.textContent = message; document.body.appendChild(el); requestAnimationFrame(() => el.classList.add("show")); setTimeout(() => { el.classList.remove("show"); setTimeout(() => el.remove(), 240); }, ms); }
+  function registerServiceWorker() { if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js").catch(() => {}); }
+  function esc(v) { return String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]); }
+  function clamp(v, min, max) { return Math.max(min, Math.min(max, Number(v) || 0)); }
+
+  // Touch swipe between panels
+  bindMotion();
+  let swipeStartX = 0;
+  window.addEventListener("touchstart", (e) => { swipeStartX = e.touches[0]?.clientX || 0; }, { passive: true });
+  window.addEventListener("touchend", (e) => {
+    const dx = (e.changedTouches[0]?.clientX || swipeStartX) - swipeStartX;
+    if (Math.abs(dx) > 80) {
+      const order = ["scripture", "studies", "notebook", "recall", "chat"];
+      const tabs = document.querySelectorAll(".panel-tab");
+      const activeIdx = order.findIndex((_, i) => tabs[i]?.classList.contains("active"));
+      const next = clamp(activeIdx + (dx < 0 ? 1 : -1), 0, order.length - 1);
+      if (tabs[next]) tabs[next].click();
+    }
+  }, { passive: true });
+
+})();

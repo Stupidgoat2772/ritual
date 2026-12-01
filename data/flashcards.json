@@ -1,0 +1,37 @@
+[
+  {
+    "id": "b-r",
+    "kind": "word",
+    "front": "בָּרָ֣א (bârâʼ)",
+    "back": "= causative action by which humans cause themselves to become fat by eating too much - H1254 - Genesis 1:1",
+    "extra": {
+      "hideLexicalPayload": false
+    },
+    "lexical": {
+      "original": "בָּרָ֣א",
+      "transliteration": "bârâʼ",
+      "strongs": "H1254",
+      "meaning": "= causative action by which humans cause themselves to become fat by eating too much",
+      "glosses": "to create, to create (an event), to cause to happen, to clear (by cutting), to carve, to cut down, to fatten oneself",
+      "kjv": "choose, create (creator), cut down, dispatch, do, make (fat).",
+      "domains": "Exist, Happen, Detach, Dead, Fat",
+      "sourceRef": "Genesis 1:1",
+      "hidden": false
+    },
+    "sourceRef": "Genesis 1:1",
+    "notebookId": "",
+    "groupIds": [],
+    "tags": [
+      "word"
+    ],
+    "createdAt": "2026-06-12T15:20:00Z",
+    "updatedAt": "2026-06-12T15:20:00Z",
+    "review": {
+      "dueAt": "2026-06-12T15:20:00Z",
+      "interval": 0,
+      "ease": 2.5,
+      "lastReviewedAt": "",
+      "state": "new"
+    }
+  }
+]

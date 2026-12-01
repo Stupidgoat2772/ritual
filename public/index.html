@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#050812">
+    <title>Ritual</title>
+    <link rel="icon" type="image/svg+xml" href="favicon.svg">
+    <link rel="preload" as="image" href="media/levi-seraph.png?v=20261126">
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="stylesheet" href="style.css?v=20261126aa">
+  </head>
+  <body class="panel-closed">
+
+    <!-- SPLASH: shows 1.7s on load, then fades out -->
+    <div id="splash" class="splash">
+      <img class="splash-img" src="media/levi-seraph.png?v=20261126" alt="Levi the seraph">
+      <div class="splash-title">RITUAL</div>
+      <div class="splash-sub">Holographic Bible Study</div>
+    </div>
+    <script>
+      (function () {
+        var s = document.getElementById("splash");
+        if (!s) return;
+        function hide() {
+          if (!s) return;
+          s.classList.add("splash-done");
+          setTimeout(function () { if (s) s.remove(); }, 600);
+        }
+        setTimeout(hide, 1700); // visible for 1.7s
+        setTimeout(hide, 4500); // fallback: never linger
+      })();
+    </script>
+    <video id="bg-video" aria-hidden="true" muted loop playsinline preload="none"></video>
+    <canvas id="ambient-canvas" aria-hidden="true" hidden></canvas>
+    <canvas id="viz-canvas" aria-hidden="true" hidden></canvas>
+    <canvas id="brain-viz" aria-hidden="true"></canvas>
+    <div class="text-veil" aria-hidden="true"></div>
+
+    <div id="private-status" class="beta-banner"><span class="banner-left"><script type='text/javascript' src='https://storage.ko-fi.com/cdn/widget/Widget_2.js'></script><script type='text/javascript'>kofiwidget2.init('Support me on Ko-fi', '#72a4f2', 'K7L02BC967');kofiwidget2.draw();</script><button id="feedback-button" class="feedback-btn" type="button">Feedback</button><style>.banner-left .btn-container{display:flex!important;align-items:stretch!important;min-width:0!important;white-space:nowrap!important}.banner-left a.kofi-button{display:flex!important;align-items:center!important;padding:0 20px!important;line-height:32px!important;border-radius:0!important;border:none!important;border-right:1px solid rgba(210,175,90,0.4)!important;background-color:rgba(210,175,90,0.14)!important;box-shadow:none!important;min-width:0!important;font-size:12px!important;letter-spacing:0.06em!important;height:100%!important;color:#e9dcb4!important;text-decoration:none!important}.banner-left a.kofi-button:hover{opacity:1!important;background-color:rgba(210,175,90,0.26)!important;color:#efdfb6!important}.banner-left a.kofi-button:visited,.banner-left a.kofi-button:active{color:#e9dcb4!important;text-decoration:none!important}.banner-left .kofitext{line-height:32px!important;display:flex!important;align-items:center!important;color:#e9dcb4!important}.banner-left .kofitext a{color:#e9dcb4!important;text-decoration:none!important}.banner-left .kofitext a:hover{color:#efdfb6!important}.banner-left .kofitext .kofiimg{margin-bottom:0!important}@media (max-width:720px){.banner-left .kofitext{font-size:0!important}.banner-left a.kofi-button{padding:0 12px!important}}</style></span><span id="private-status-text">Ritual</span><span class="banner-actions"><span id="version-chip" class="version-chip hidden"></span><button id="auth-button" class="auth-top-btn" type="button">Sign up</button></span></div>
+
+    <!-- ═══ LEFT PANEL (tabs: Scripture | Studies | Notebook | Recall | Chat) ═══ -->
+    <aside id="left-panel" class="left-panel collapsed" aria-label="Study tools">
+      <div class="panel-tabs">
+        <button type="button" class="panel-tab active" data-panel="scripture">Scripture</button>
+        <button type="button" class="panel-tab" data-panel="enrichment">Enrichment</button>
+        <button type="button" class="panel-tab" data-panel="notebook">Notebook</button>
+        <button type="button" class="panel-tab" data-panel="recall">Recall</button>
+        <button type="button" class="panel-tab" data-panel="studies">Studies</button>
+        <button type="button" class="panel-tab" data-panel="chat">Levi</button>
+      </div>
+
+      <!-- ENRICHMENT TAB (compact — same content as the reader's enrichment pane) -->
+      <div id="panel-enrichment" class="panel-content" data-panel="enrichment">
+        <div class="enrich-inner">
+          <div class="enrich-top">
+            <button id="lenrich-prev" class="enrich-nav-btn" type="button">&larr;</button>
+            <div id="lenrich-ref" class="enrich-ref"></div>
+            <button id="lenrich-next" class="enrich-nav-btn" type="button">&rarr;</button>
+          </div>
+          <div id="lenrich-text" class="enrich-text"></div>
+          <div id="lenrich-interlinear" class="enrich-interlinear"></div>
+          <div id="lenrich-extra" class="enrich-extra"></div>
+          <button id="lenrich-ask" class="enrich-ask" type="button">Ask Levi about this verse</button>
+          <div id="lenrich-status" class="enrich-status"></div>
+          <div id="lenrich-response" class="enrich-response"></div>
+        </div>
+      </div>
+
+      <!-- SCRIPTURE TAB: book grid + chapter nav (compact) -->
+      <div id="panel-scripture" class="panel-content active" data-panel="scripture">
+        <div class="panel-section-header">
+          <span class="panel-section-title">Bible</span>
+          <button class="panel-move-btn" type="button" data-focus="scripture">Move to center</button>
+        </div>
+        <div id="panel-reader-search-wrap" class="panel-reader-search">
+          <input id="panel-reader-search" class="panel-search-input" type="text" placeholder="Search reference..." autocomplete="off" spellcheck="false">
+          <div id="panel-reader-suggestions" class="panel-suggestions"></div>
+        </div>
+        <div id="panel-reader-grid" class="panel-reader-grid"></div>
+        <div id="panel-reader-chapter" class="panel-reader-chapter"></div>
+      </div>
+
+      <!-- STUDIES TAB: list of saved studies -->
+      <div id="panel-studies" class="panel-content" data-panel="studies">
+        <div class="panel-section-header">
+          <span class="panel-section-title">Studies</span>
+        </div>
+        <div id="panel-studies-list" class="panel-list"></div>
+      </div>
+
+      <!-- NOTEBOOK TAB: coming soon -->
+      <div id="panel-notebook" class="panel-content" data-panel="notebook">
+        <div class="panel-coming-soon">Coming soon. Thank you for your support</div>
+      </div>
+
+      <!-- RECALL TAB: coming soon -->
+      <div id="panel-recall" class="panel-content" data-panel="recall">
+        <div class="panel-coming-soon">Coming soon. Thank you for your support</div>
+      </div>
+
+      <!-- CHAT TAB: Levi chat interface -->
+      <div id="panel-chat" class="panel-content" data-panel="chat">
+        <div class="levi-chat">
+          <div id="levi-messages" class="levi-messages">
+            <div class="levi-empty">Your personal wise counselor</div>
+          </div>
+          <div class="levi-input-row">
+            <textarea id="levi-input" class="levi-input" placeholder="Ask Levi..." rows="1" autocomplete="off" spellcheck="false"></textarea>
+            <button id="levi-send" class="levi-send" type="button" aria-label="Send">&#9654;</button>
+          </div>
+        </div>
+        <div id="levi-instance" class="levi-instance">
+          <div class="levi-toolbar">
+            <div class="levi-mode" role="group" aria-label="Model mode">
+              <button id="levi-mode-free" class="levi-mode-btn active" type="button">Free</button>
+              <button id="levi-mode-pro" class="levi-mode-btn" type="button">Pro</button>
+            </div>
+            <div id="levi-usage" class="levi-usage">Free · unlimited</div>
+          </div>
+          <div class="levi-session-row">
+            <button id="instance-new-btn" class="instance-new-btn" type="button">New Session</button>
+            <div id="instance-status-msg" class="instance-status-msg"></div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <button id="panel-toggle" class="panel-toggle" type="button" aria-label="Toggle panel">&#10095;</button>
+
+    <!-- ═══ FOCUS SLOT (center) ═══ -->
+    <main class="app-shell">
+      <!-- Study orbs float here -->
+      <div id="orb-field" aria-label="Studies"></div>
+
+      <!-- Focus slot: holds whatever is in focus -->
+      <div id="focus-slot" class="focus-slot">
+        <button id="focus-back" class="focus-back hidden" type="button">&larr; Scripture</button>
+
+        <!-- Center tab bar: same set as the side panels, spread across the width -->
+        <nav id="center-tabs" class="center-tabs">
+          <button type="button" class="center-tab active" data-center="scripture">Scripture</button>
+          <button type="button" class="center-tab" data-center="enrichment">Enrichment</button>
+          <button type="button" class="center-tab" data-center="notebook">Notebook</button>
+          <button type="button" class="center-tab" data-center="recall">Recall</button>
+          <button type="button" class="center-tab" data-center="studies">Studies</button>
+          <button type="button" class="center-tab" data-center="levi">Levi</button>
+        </nav>
+        <div id="center-brand" class="center-brand"><span class="brand">Ritual</span><span class="garden-line">Levi Study Workbench</span></div>
+
+        <!-- Scripture reader (default focus) -->
+        <div id="focus-scripture" class="focus-content active" data-focus="scripture">
+          <div class="read-split">
+            <div class="reader-chrome">
+              <div id="reader-breadcrumb" class="reader-breadcrumb"></div>
+              <input id="reader-search" class="reader-search" type="text" placeholder="Search reference..." autocomplete="off" spellcheck="false">
+              <div id="reader-suggestions" class="reader-suggestions"></div>
+            </div>
+            <div id="read-left" class="read-left">
+              <div id="reader-grid" class="reader-grid"></div>
+              <div id="reader-chapter" class="reader-chapter"></div>
+            </div>
+            <!-- Chapter nav lives OUTSIDE the masked scroller so the bottom
+                 fade can't swallow it; it pins to the reader pane's base. -->
+            <div id="reader-chapter-nav" class="reader-chapter-nav" hidden>
+              <button id="reader-prev-chapter" type="button">Prev</button>
+              <button id="reader-copy-chapter" type="button">Copy</button>
+              <button id="reader-next-chapter" type="button">Next</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Studies graph (center Studies) -->
+        <div id="focus-studies" class="focus-content" data-focus="studies">
+          <div class="studies-graph">
+            <div class="studies-graph-head">
+              <div class="studies-graph-title">Studies</div>
+              <div id="studies-graph-meta" class="studies-graph-meta"></div>
+              <button id="brain-gaze" class="gaze-toggle" type="button" title="Gaze at the spectral brain graph">Look at the brain</button>
+            </div>
+            <div class="studies-graph-body">
+              <canvas id="studies-canvas" class="studies-canvas"></canvas>
+              <div id="studies-tip" class="studies-tip hidden">
+                <div id="studies-tip-title" class="studies-tip-title"></div>
+                <div id="studies-tip-meta" class="studies-tip-meta"></div>
+              </div>
+              <div id="studies-graph-empty" class="studies-graph-empty hidden">No studies yet — ask Levi to write one and it will bloom here.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Interlinear Bible (center Enrichment) -->
+        <div id="focus-enrichment" class="focus-content" data-focus="enrichment">
+          <div class="interlinear-bible">
+            <div class="ilb-header">
+              <button id="ilb-prev" class="ilb-nav" type="button" aria-label="Previous chapter">&larr;</button>
+              <div class="ilb-brand">Interlinear Bible<i class="ilb-seed">· word-by-word in the original languages</i></div>
+              <div id="ilb-ref" class="ilb-ref"></div>
+              <div id="ilb-status" class="ilb-status"></div>
+              <button id="ilb-next" class="ilb-nav" type="button" aria-label="Next chapter">&rarr;</button>
+            </div>
+            <div id="ilb-list" class="ilb-list">
+              <div class="levi-empty">Choose Enrichment to read word-by-word.</div>
+            </div>
+            <div id="ilb-answer" class="ilb-answer hidden">
+              <div class="ilb-answer-head">
+                <div class="ilb-answer-titles">
+                  <span id="ilb-answer-title" class="ilb-answer-title">Levi</span>
+                  <span id="ilb-answer-subtitle" class="ilb-answer-subtitle"></span>
+                </div>
+                <span id="ilb-answer-status" class="ilb-status"></span>
+                <button id="ilb-answer-close" class="ilb-nav" type="button" aria-label="Close">&times;</button>
+              </div>
+              <div id="ilb-answer-body" class="ilb-answer-body"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Study focus -->
+        <div id="focus-study" class="focus-content" data-focus="study">
+          <div class="study-focus-inner">
+            <div class="study-focus-header">
+              <h2 id="study-focus-title" class="study-focus-title"></h2>
+            </div>
+            <div id="study-focus-content" class="study-focus-content"></div>
+            <div id="study-focus-notes" class="study-focus-notes hidden">
+              <div class="study-notes-header">
+                <h2>Notes</h2>
+                <div class="study-notes-actions">
+                  <button id="study-notes-save" class="notes-action-btn" type="button">Save</button>
+                  <button id="study-notes-toggle" class="notes-action-btn" type="button">Hide</button>
+                </div>
+              </div>
+              <div class="study-notes-sections">
+                <div class="notes-section">
+                  <div class="notes-section-label">Thoughts</div>
+                  <div id="notes-thoughts" class="notes-section-editor" contenteditable="true" data-section="thoughts" placeholder="Your thoughts..."></div>
+                </div>
+                <div class="notes-section">
+                  <div class="notes-section-label">Resources</div>
+                  <div id="notes-resources" class="notes-section-editor" contenteditable="true" data-section="resources" placeholder="Links, references..."></div>
+                </div>
+                <div class="notes-section">
+                  <div class="notes-section-label">Structure</div>
+                  <div id="notes-structure" class="notes-section-editor" contenteditable="true" data-section="structure" placeholder="Outline, flow..."></div>
+                </div>
+                <div class="notes-section">
+                  <div class="notes-section-label">Tangents</div>
+                  <div id="notes-tangents" class="notes-section-editor" contenteditable="true" data-section="tangents" placeholder="Rabbit holes..."></div>
+                </div>
+              </div>
+              <div class="study-notes-footer">
+                <span id="notes-saved-indicator" class="notes-saved-indicator"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Notebook entry focus -->
+        <div id="focus-notebook" class="focus-content" data-focus="notebook">
+          <div class="nb-focus-inner">
+            <div class="nb-focus-header">
+              <h2 id="nb-focus-title" class="nb-focus-title">Notebook</h2>
+            </div>
+            <div class="nb-entry-actions">
+              <button id="nb-focus-tag-ask" class="nb-tag-btn" type="button" title="Tag as ask">Ask</button>
+              <button id="nb-focus-tag-crossref" class="nb-tag-btn" type="button" title="Tag as cross ref">Cross ref</button>
+              <button id="nb-focus-tag-study" class="nb-tag-btn" type="button" title="Tag as study">Study</button>
+              <button id="nb-focus-tag-private" class="nb-tag-btn private" type="button" title="Tag as private (never sent to AI)">Private</button>
+            </div>
+            <textarea id="nb-focus-editor" class="nb-focus-editor" placeholder="Write a note... [ask] [cross ref] [study] [private]" spellcheck="false"></textarea>
+            <div class="nb-focus-footer">
+              <button id="nb-focus-save" class="nb-action-btn" type="button">Save</button>
+              <button id="nb-focus-delete" class="nb-action-btn danger" type="button">Delete</button>
+              <span id="nb-focus-save-status" class="nb-save-status"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Coming soon (Notebook / Recall / Studies) -->
+        <div id="focus-coming-soon" class="focus-content" data-focus="coming-soon">
+          <div class="coming-soon-hero">
+            <div class="coming-soon-emblem">&#10022;</div>
+            <h2 class="coming-soon-title">Coming soon</h2>
+            <p class="coming-soon-sub">Thank you for your support</p>
+          </div>
+        </div>
+
+        <!-- Levi chat (center, full-width beautiful mutation) -->
+        <div id="focus-levi" class="focus-content" data-focus="levi">
+          <div class="center-levi">
+            <div class="center-levi-head">
+              <div class="center-levi-title">Levi <span class="center-levi-seed">· your wise counselor</span></div>
+              <div class="center-levi-actions">
+                <div class="levi-mode" role="group" aria-label="Model mode">
+                  <button id="clevi-mode-free" class="levi-mode-btn active" type="button">Free</button>
+                  <button id="clevi-mode-pro" class="levi-mode-btn" type="button">Pro</button>
+                </div>
+                <div id="clevi-usage" class="levi-usage">Free · unlimited</div>
+                <button id="cinstance-new-btn" class="instance-new-btn" type="button">New Session</button>
+              </div>
+            </div>
+            <div id="clevi-messages" class="levi-messages center-levi-messages">
+              <div class="levi-empty">Your personal wise counselor</div>
+            </div>
+            <div class="levi-input-row center-levi-input-row">
+              <textarea id="clevi-input" class="levi-input" placeholder="Ask Levi..." rows="1" autocomplete="off" spellcheck="false"></textarea>
+              <button id="clevi-send" class="levi-send" type="button" aria-label="Send">&#9654;</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Enrichment pane + pull-tab: SHARED overlay, sibling of the focus
+             contents so it stays put regardless of the active center tab. -->
+        <!-- Enrichment pane pull-tab (arrow points where the pane will go) -->
+        <button id="enrich-toggle" class="enrich-toggle" type="button" aria-label="Open study pane">&#10094;</button>
+        <div id="read-right" class="read-right hidden">
+          <div class="panel-tabs" data-side="right">
+            <button type="button" class="panel-tab" data-panel="scripture">Scripture</button>
+            <button type="button" class="panel-tab active" data-panel="enrichment">Enrichment</button>
+            <button type="button" class="panel-tab" data-panel="notebook">Notebook</button>
+            <button type="button" class="panel-tab" data-panel="recall">Recall</button>
+            <button type="button" class="panel-tab" data-panel="studies">Studies</button>
+            <button type="button" class="panel-tab" data-panel="chat">Levi</button>
+          </div>
+          <div class="panel-content active right-panel-content" data-panel="enrichment">
+            <div class="enrich-inner">
+              <div class="enrich-top">
+                <button id="enrich-prev" class="enrich-nav-btn" type="button">&larr;</button>
+                <div id="enrich-ref" class="enrich-ref"></div>
+                <button id="enrich-next" class="enrich-nav-btn" type="button">&rarr;</button>
+              </div>
+              <div id="enrich-text" class="enrich-text"></div>
+              <div id="enrich-interlinear" class="enrich-interlinear"></div>
+              <div id="enrich-extra" class="enrich-extra"></div>
+              <button id="enrich-ask" class="enrich-ask" type="button">Ask Levi about this verse</button>
+              <div id="enrich-status" class="enrich-status"></div>
+              <div id="enrich-response" class="enrich-response"></div>
+            </div>
+          </div>
+
+          <div class="panel-content" data-panel="scripture">
+            <div class="panel-section-header">
+              <span class="panel-section-title">Bible</span>
+              <button class="panel-move-btn" type="button" data-focus="scripture">Move to center</button>
+            </div>
+            <div class="panel-reader-search">
+              <input id="rpanel-reader-search" class="panel-search-input" type="text" placeholder="Search reference..." autocomplete="off" spellcheck="false">
+              <div id="rpanel-reader-suggestions" class="panel-suggestions"></div>
+            </div>
+            <div id="rpanel-reader-grid" class="panel-reader-grid"></div>
+            <div id="rpanel-reader-chapter" class="panel-reader-chapter"></div>
+          </div>
+
+          <div class="panel-content" data-panel="notebook">
+            <div class="panel-coming-soon">Coming soon. Thank you for your support</div>
+          </div>
+
+          <div class="panel-content" data-panel="recall">
+            <div class="panel-coming-soon">Coming soon. Thank you for your support</div>
+          </div>
+
+          <div class="panel-content" data-panel="studies">
+            <div class="panel-section-header">
+              <span class="panel-section-title">Studies</span>
+            </div>
+            <div id="rpanel-studies-list" class="panel-list"></div>
+          </div>
+
+          <div class="panel-content" data-panel="chat">
+            <div class="levi-chat">
+              <div id="rlevi-messages" class="levi-messages">
+                <div class="levi-empty">Your personal wise counselor</div>
+              </div>
+              <div class="levi-input-row">
+                <textarea id="rlevi-input" class="levi-input" placeholder="Ask Levi..." rows="1" autocomplete="off" spellcheck="false"></textarea>
+                <button id="rlevi-send" class="levi-send" type="button" aria-label="Send">&#9654;</button>
+              </div>
+            </div>
+            <div class="levi-instance">
+              <div class="levi-toolbar">
+                <div class="levi-mode" role="group" aria-label="Model mode">
+                  <button id="rlevi-mode-free" class="levi-mode-btn active" type="button">Free</button>
+                  <button id="rlevi-mode-pro" class="levi-mode-btn" type="button">Pro</button>
+                </div>
+                <div id="rlevi-usage" class="levi-usage">Free · unlimited</div>
+              </div>
+              <div class="levi-session-row">
+                <button id="rinstance-new-btn" class="instance-new-btn" type="button">New Session</button>
+                <div id="rinstance-status-msg" class="instance-status-msg"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Feedback + support modal -->
+    <div id="feedback-modal" class="auth-modal hidden">
+      <div class="feedback-dialog">
+        <button id="feedback-close" class="feedback-close" type="button" aria-label="Close">&times;</button>
+        <h2 class="feedback-title">Feedback</h2>
+        <p class="feedback-sub">Tell the maker what to fix or improve.</p>
+        <input id="feedback-email" class="feedback-input" type="email" placeholder="Email (optional — for a reply)" autocomplete="off" spellcheck="false">
+        <textarea id="feedback-message" class="feedback-textarea" placeholder="Your feedback…" rows="5" spellcheck="false"></textarea>
+        <button id="feedback-send" class="feedback-send" type="button">Send</button>
+        <span id="feedback-status" class="feedback-status"></span>
+        <p class="feedback-foot">In loving memory of Levi Graham</p>
+      </div>
+    </div>
+
+    <!-- Floating highlight toolbar (shown over a reader text selection) -->
+    <div id="highlight-bar" class="highlight-bar hidden" role="toolbar" aria-label="Highlight selection">
+      <span class="hl-label">Highlight</span>
+      <button type="button" class="hl-swatch" data-color="gold" title="Gold" aria-label="Gold"></button>
+      <button type="button" class="hl-swatch" data-color="blue" title="Blue" aria-label="Blue"></button>
+      <button type="button" class="hl-swatch" data-color="violet" title="Violet" aria-label="Violet"></button>
+      <button type="button" class="hl-swatch" data-color="green" title="Green" aria-label="Green"></button>
+      <button type="button" class="hl-swatch" data-color="red" title="Red" aria-label="Red"></button>
+      <button type="button" id="hl-copy" class="hl-btn" title="Copy selection">Copy</button>
+      <button type="button" id="hl-dismiss" class="hl-btn hl-dismiss" aria-label="Dismiss">&#215;</button>
+    </div>
+    <script>window.RITUAL_API_BASES = [];</script>
+    <script src="vendor/butterchurn.min.js"></script>
+    <script src="engine/ritual-viz.js"></script>
+    <script src="kjv-data.js"></script>
+    <script src="brain-viz.js?v=20261126c"></script>
+    <script src="version.js?v=20261124e"></script>
+    <script src="dev.js?v=20261124e"></script>
+    <script src="vendor/supabase.min.js"></script>
+    <script src="supabase-config.js"></script>
+    <script src="auth.js?v=20261126ad"></script>
+    <script type="importmap">
+      {
+        "imports": { "@powersync/web": "/vendor/powersync/powersync.mjs" }
+      }
+    </script>
+    <script type="module">
+      // Same-origin vendored SDK (public/vendor/powersync) — keeps workers
+      // and wasm working so OPFS persistence + multi-tab both function.
+      import * as ps from "@powersync/web";
+      window.PowerSync = ps;
+      document.dispatchEvent(new CustomEvent("ritual-powersync-lib", {}));
+    </script>
+    <script src="powersync-config.js?v=20261124e"></script>
+    <script src="powersync.js?v=20261124e"></script>
+    <script src="data-layer.js?v=20261124e"></script>
+    <script src="ritual.js?v=20261126ac"></script>
+    <div id="memorial" class="memorial">In loving memory of Levi Graham</div>
+  </body>
+</html>

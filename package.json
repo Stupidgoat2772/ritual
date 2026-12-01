@@ -1,0 +1,33 @@
+{
+  "name": "ritual",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -p 7475",
+    "prebuild": "node scripts/write-version.mjs",
+    "build": "next build",
+    "start": "next start -p 7475",
+    "vendor": "node scripts/vendor-powersync.mjs",
+    "console-check": "node scripts/console-check.mjs"
+  },
+  "dependencies": {
+    "@ai-sdk/openai": "^4.0.122",
+    "@ai-sdk/openai-compatible": "^3.0.94",
+    "@powersync/web": "^2.7.0",
+    "@supabase/ssr": "^0.6.1",
+    "@supabase/supabase-js": "^2.49.0",
+    "ai": "^7.0.179",
+    "next": "^15.3.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "stripe": "^23.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "esbuild": "^0.28.2",
+    "puppeteer-core": "^25.18.1",
+    "typescript": "^5.7.0"
+  }
+}

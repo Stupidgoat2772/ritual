@@ -1,0 +1,78 @@
+/* data-layer.js — Ritual's data access on top of the PowerSync SQLite.
+   Reads are instant (local DB); writes land in the local DB and ride the
+   PowerSync upload queue into RLS-guarded Postgres.
+   Exposes window.RitualData with entity-shaped (camelCase) records that
+   match what ritual.js historically expected from the old JSON API. */
+(function () {
+  "use strict";
+
+  const db = () => window.RitualPowerSync?.db || null;
+  const uid = () => window.RitualAuth?.session?.user?.id || null;
+  const now = () => new Date().toISOString();
+  const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : `id-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const parse = (v, fb) => {
+    if (typeof v === "string") { try { return JSON.parse(v); } catch {} }
+    return fb;
+  };
+
+  function assertReady() {
+    if (!db()) throw new Error("sync not connected — sign in first");
+    if (!uid()) throw new Error("no session");
+  }
+
+  // ── entity mappers: DB rows → the shapes ritual.js renders ─────────
+  const mapNotebook = (r) => ({
+    id: r.id, title: r.title, description: r.description,
+    tags: parse(r.tags, []), notes: parse(r.notes, []),
+    createdAt: r.created_at,
+  });
+  const mapFlashcard = (r) => ({
+    id: r.id, kind: r.kind, front: r.front, back: r.back,
+    lexical: parse(r.lexical, {}), extra: parse(r.extra, {}),
+    sourceRef: r.source_ref, tags: parse(r.tags, []),
+  });
+  const mapHighlight = (r) => ({ id: r.id, ref: r.ref, text: r.text, createdAt: r.created_at });
+  const mapTag = (r) => ({ id: r.id, name: r.name });
+  const MAPPERS = { notebooks: mapNotebook, flashcards: mapFlashcard, highlights: mapHighlight, tags: mapTag };
+
+  async function listAll(table) {
+    assertReady();
+    const rows = await db().getAll(`SELECT * FROM ${table} ORDER BY created_at DESC`);
+    const map = MAPPERS[table] || ((r) => r);
+    return rows.map(map);
+  }
+
+  async function createNotebook({ title, description }) {
+    assertReady();
+    const id = uuid();
+    await db().execute(
+      "INSERT INTO notebooks (id, user_id, title, description, tags, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      [id, uid(), title, description || "", "[]", "[]", now(), now()]
+    );
+    return { id, title, description: description || "", tags: [], notes: [], createdAt: now() };
+  }
+
+  async function updateNotebookNotes(id, notes) {
+    assertReady();
+    await db().execute(
+      "UPDATE notebooks SET notes = ?, updated_at = ? WHERE id = ?",
+      [JSON.stringify(notes || []), now(), id]
+    );
+  }
+
+  async function createFlashcard(f) {
+    assertReady();
+    const id = uuid();
+    await db().execute(
+      `INSERT INTO flashcards (id, user_id, kind, front, back, lexical, extra, source_ref, tags, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, uid(), f.kind || "custom", f.front || "", f.back || "",
+       JSON.stringify(f.lexical || {}), JSON.stringify(f.extra || {}),
+       f.sourceRef || "", JSON.stringify(f.tags || []), now(), now()]
+    );
+    return { id, kind: f.kind || "custom", front: f.front || "", back: f.back || "",
+             lexical: f.lexical || {}, extra: f.extra || {}, sourceRef: f.sourceRef || "", tags: f.tags || [] };
+  }
+
+  window.RitualData = { listAll, createNotebook, updateNotebookNotes, createFlashcard, get ready() { return !!db() && !!uid(); } };
+})();

@@ -1,0 +1,14 @@
+# Ritual sync rules for PowerSync (paste into Dashboard → Sync Streams, or deploy via CLI).
+# Browser SQLite holds USER CONTENT only — never server-ops data (tier,
+# subscription, balances, ledger). The users table stays server-side.
+config:
+  edition: 3
+streams:
+  user_data:
+    auto_subscribe: true
+    queries:
+      - SELECT * FROM notebooks WHERE user_id = auth.user_id()
+      - SELECT * FROM flashcards WHERE user_id = auth.user_id()
+      - SELECT * FROM highlights WHERE user_id = auth.user_id()
+      - SELECT * FROM tags WHERE user_id = auth.user_id()
+      - SELECT * FROM studies WHERE user_id = auth.user_id()

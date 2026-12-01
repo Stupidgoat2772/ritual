@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Levi</title>
+<script src="vendor/supabase.min.js"></script>
+<script src="supabase-config.js"></script>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: #05080f; color: #e8eefc; font-family: Georgia, "Palatino Linotype", serif;
+    display: flex; flex-direction: column; height: 100dvh;
+  }
+  header {
+    padding: 14px 18px 10px; display: flex; align-items: center; gap: 12px;
+    border-bottom: 1px solid rgba(120, 160, 255, .12); background: rgba(8, 12, 24, .6);
+  }
+  .brand { font-size: 20px; font-weight: bold; letter-spacing: .04em; }
+  .brand i { font-size: 12px; color: rgba(160, 180, 220, .55); font-weight: normal; }
+  .spacer { flex: 1; }
+  .chip { font-size: 12.5px; color: rgba(190, 210, 250, .8); background: rgba(30, 50, 90, .35);
+          padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(120, 160, 255, .18); }
+  #mode {
+    appearance: none; font-family: inherit; font-size: 13px; color: #f5e9c8;
+    background: rgba(40, 60, 110, .35); border: 1px solid rgba(255, 200, 110, .35);
+    border-radius: 8px; padding: 5px 8px;
+  }
+  #mode option { background: #0a0f1c; }
+  main { flex: 1; overflow-y: auto; padding: 16px 14px; display: flex; flex-direction: column; gap: 12px; }
+  .msg { max-width: 88%; padding: 10px 14px; border-radius: 14px; font-size: 15.5px; line-height: 1.5; white-space: pre-wrap; }
+  .user { align-self: flex-end; background: rgba(50, 90, 180, .28); border: 1px solid rgba(120, 160, 255, .25); }
+  .assistant { align-self: flex-start; background: rgba(16, 22, 40, .85); border: 1px solid rgba(120, 160, 255, .12); }
+  .err { align-self: center; color: rgba(255, 150, 150, .9); font-size: 13px; }
+  .empty { align-self: center; color: rgba(150, 170, 210, .45); font-style: italic; margin-top: 20vh; font-size: 15px; }
+  form#composer { display: flex; gap: 8px; padding: 12px 14px calc(14px + env(safe-area-inset-bottom)); border-top: 1px solid rgba(120, 160, 255, .12); background: rgba(8, 12, 24, .7); }
+  input { flex: 1; font-family: inherit; font-size: 15.5px; color: #e8eefc; background: rgba(20, 30, 55, .6);
+          border: 1px solid rgba(120, 160, 255, .22); border-radius: 12px; padding: 11px 14px; outline: none; }
+  button.ask { font-family: inherit; font-size: 15px; background: rgba(70, 120, 230, .35); color: #dfe9ff;
+               border: 1px solid rgba(140, 180, 255, .4); border-radius: 12px; padding: 0 18px; }
+  button.ask:disabled { opacity: .4; }
+  /* auth screen */
+  #auth { position: fixed; inset: 0; background: #05080f; display: flex; flex-direction: column;
+          align-items: center; justify-content: center; gap: 14px; padding: 24px; z-index: 10; }
+  #auth h1 { font-size: 34px; letter-spacing: .06em; }
+  #auth p { color: rgba(160, 180, 220, .6); font-size: 13.5px; max-width: 320px; text-align: center; }
+  #auth input { width: min(320px, 86vw); }
+  #auth .row { display: flex; gap: 10px; }
+  #auth button { padding: 11px 20px; }
+  .hidden { display: none !important; }
+  .spin { display: inline-block; animation: throb 1.1s ease-in-out infinite; }
+  @keyframes throb { 0%,100% { opacity: .45; } 50% { opacity: 1; } }
+</style>
+</head>
+<body>
+  <div id="auth">
+    <h1>Levi</h1>
+    <p>A Bible scholar who actually believes. Ask him anything.</p>
+    <input id="au-email" type="email" placeholder="you@example.com" autocomplete="email">
+    <input id="au-pass" type="password" placeholder="password" autocomplete="current-password">
+    <div class="row">
+      <button class="ask" id="au-signin">Sign in</button>
+      <button class="ask" id="au-magic">Email me a link</button>
+    </div>
+    <p id="au-note" class="err"></p>
+  </div>
+
+  <header>
+    <div class="brand">Levi <i>· scripture mind</i></div>
+    <div class="spacer"></div>
+    <span class="chip" id="balance">—</span>
+    <select id="mode"><option value="free">Free</option><option value="pro">Pro</option></select>
+  </header>
+
+  <main id="log"><div class="empty">Ask Levi a question — he answers with the Word itself.</div></main>
+
+  <form id="composer">
+    <input id="ask-input" type="text" placeholder="Ask Levi…" autocomplete="off">
+    <button class="ask" id="ask-btn" type="submit">Ask</button>
+  </form>
+
+<script>
+(function () {
+  const cfg = window.RITUAL_SUPABASE;
+  const RELAY = "https://relay.45-76-62-73.sslip.io";
+  const supabase = window.supabase.createClient(cfg.url, cfg.key, {
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+  });
+  const $ = (id) => document.getElementById(id);
+  let messages = [];
+
+  function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+
+  function render(interim) {
+    const log = $("log");
+    if (!interim || !messages.length) {
+      log.innerHTML = messages.length ? "" : '<div class="empty">Ask Levi a question — he answers with the Word itself.</div>';
+      for (const m of messages) {
+        const d = document.createElement("div");
+        d.className = "msg " + m.role;
+        d.textContent = m.text;
+        log.appendChild(d);
+      }
+    } else {
+      const last = log.querySelector(".msg.assistant:last-child");
+      if (last) last.textContent = interim;
+    }
+    log.scrollTop = log.scrollHeight;
+  }
+
+  async function refreshBalance() {
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      const { data } = await supabase.from("users").select("credit_balance_mc, subscription").eq("id", user.id).maybeSingle();
+      if (data) $("balance").textContent = (data.subscription ? "Pro · " : "") + (((data.credit_balance_mc || 0) / 1000) + " LC");
+    } catch {}
+  }
+
+  async function ask(text) {
+    messages.push({ role: "user", text });
+    render();
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return;
+    const { data: { session } } = await supabase.auth.getSession();
+    const toast = { role: "assistant", text: "…" };
+    messages.push(toast);
+    render(true);
+    const res = await fetch(RELAY + "/chat", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-User-Id": user.id,
+        Authorization: "Bearer " + session.access_token,
+      },
+      body: JSON.stringify({
+        messages: messages.filter(m => m.role === "user" || m.role === "assistant").slice(-12).map(m => ({ role: m.role, text: m.text })),
+        mode: $("mode").value,
+      }),
+    });
+    if (!res.ok) {
+      const e = await res.json().catch(() => ({}));
+      toast.text = e.error || "Generation failed (" + res.status + ")";
+      toast.role = "err";
+      render(); refreshBalance();
+      return;
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let md = "", last = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      md += dec.decode(value, { stream: true });
+      const t = Date.now();
+      if (t - last > 120) { last = t; toast.text = md + " …"; render(true); }
+    }
+    toast.text = md.trim() || "Levi drew a blank — ask again.";
+    render();
+    refreshBalance();
+  }
+
+  // auth
+  const authBox = $("auth"), note = $("au-note");
+  async function checkAuth() {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (session) { authBox.classList.add("hidden"); refreshBalance(); return true; }
+    return false;
+  }
+  $("au-signin").onclick = async () => {
+    note.textContent = "";
+    const { error } = await supabase.auth.signInWithPassword({ email: $("au-email").value, password: $("au-pass").value });
+    if (error) { note.textContent = error.message; return; }
+    checkAuth();
+  };
+  $("au-magic").onclick = async () => {
+    note.textContent = "";
+    const { error } = await supabase.auth.signInWithOtp({ email: $("au-email").value });
+    note.textContent = error ? error.message : "Check your inbox — tap the link and come back.";
+  };
+
+  $("composer").onsubmit = (ev) => {
+    ev.preventDefault();
+    const inp = $("ask-input");
+    const v = inp.value.trim();
+    if (!v) return;
+    inp.value = "";
+    ask(v).catch(err => { messages.push({ role: "err", text: err.message }); render(); });
+  };
+
+  supabase.auth.onAuthStateChange((_e, session) => { if (session) { authBox.classList.add("hidden"); refreshBalance(); } });
+  checkAuth();
+})();
+</script>
+</body>
+</html>
