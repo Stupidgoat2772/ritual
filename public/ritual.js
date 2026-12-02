@@ -1489,6 +1489,7 @@
     renderRecallWords();
     renderRecallCards();
     renderRecallHighlights();
+    applyStoredHighlights();
     renderRecallStudies();
     renderRecallQuizzes();
   }
@@ -1743,6 +1744,7 @@
     if (!readerDocEventsBound) { document.addEventListener("pointermove", onReaderMouseMove); document.addEventListener("pointerup", onReaderMouseUp); readerDocEventsBound = true; }
     document.getElementById("reader-search").value = `${app.book} ${chapter}`;
     updateReaderChapterNav();
+    applyStoredHighlights();
   }
 
   function updateReaderBreadcrumb() {
@@ -1783,6 +1785,147 @@
     try { await navigator.clipboard.writeText(out); } catch { fallbackCopy(out); }
     toast(`Copied ${ref}`);
   }
+
+  // ── Re-apply persisted highlights after a chapter renders ──────────────
+  // Loaded highlights carry { ref, text, color, tags } but not char offsets,
+  // so replay matches by content: whole-verse spans re-wrap every verse body
+  // whose text appears inside the highlight; a single-verse fragment re-wraps
+  // the first exact occurrence. Cross-verse partials stay in the recall list.
+  function parseHighlightRef(ref) {
+    const m = String(ref || "").match(/^(.+?)\s+(\d+):(\d+)(?:-(\d+))?$/);
+    if (!m) return null;
+    return { book: m[1].trim(), chapter: m[2], vStart: parseInt(m[3], 10), vEnd: parseInt(m[4] || m[3], 10) };
+  }
+
+  function wrapBodyWithMark(body, color, id) {
+    if (body.querySelector("mark")) return;
+    const mark = document.createElement("mark");
+    mark.className = "hl-" + color;
+    mark.dataset.hlId = id;
+    mark.textContent = body.textContent;
+    body.textContent = "";
+    body.appendChild(mark);
+  }
+
+  function wrapFragmentWithMark(body, text, color, id) {
+    if (body.querySelector("mark")) return;
+    const bt = body.textContent;
+    const needle = String(text || "").replace(/\s+/g, " ").trim();
+    if (!needle) return;
+    const idx = bt.replace(/\s+/g, " ").indexOf(needle);
+    if (idx < 0) return;
+    const mark = document.createElement("mark");
+    mark.className = "hl-" + color;
+    mark.dataset.hlId = id;
+    mark.textContent = bt.slice(idx, idx + needle.length);
+    body.textContent = "";
+    body.appendChild(document.createTextNode(bt.slice(0, idx)));
+    body.appendChild(mark);
+    body.appendChild(document.createTextNode(bt.slice(idx + needle.length)));
+  }
+
+  function applyStoredHighlights() {
+    if (!(app.highlights && app.highlights.length)) return;
+    const verseList = document.getElementById("verse-list");
+    if (!verseList) return;
+    for (const h of app.highlights) {
+      const p = parseHighlightRef(h.ref || h.targetRef || "");
+      if (!p || p.book !== app.book || String(p.chapter) !== String(app.chapter)) continue;
+      const rows = [];
+      for (let v = p.vStart; v <= p.vEnd; v++) {
+        const row = verseList.querySelector(`.verse-row[data-verse="${v}"]`);
+        if (!row) break;
+        rows.push(row);
+      }
+      if (!rows.length) continue;
+      const hlText = String(h.text || "").replace(/\s+/g, " ").trim();
+      const bodies = rows.map((r) => r.querySelector(".verse-body")).filter(Boolean);
+      const allContained = bodies.length && bodies.every((b) => {
+        const bt = (b.textContent || "").replace(/\s+/g, " ").trim();
+        return bt && hlText.includes(bt);
+      });
+      if (allContained) {
+        bodies.forEach((b) => wrapBodyWithMark(b, h.color, h.id));
+      } else if (bodies.length === 1) {
+        wrapFragmentWithMark(bodies[0], h.text, h.color, h.id);
+      }
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // REFERENCE MAKER — skeleton only, NOT executed (owner: operator / Emet).
+  // Once the compiled manuscript + its own chunk scheme exist, uncomment and
+  // wire in. General and barebones on purpose: nothing here assumes KJV book
+  // names or verse numbers — the scheme is DATA (config); the builder is dumb;
+  // the parser round-trips. Example idents: "Hab:123" (Hab 1:23) or a range
+  // "Hab:123-144".
+  //
+  // Copy-paste goal: grab the ref/range and quote the text BEFORE it —
+  //   Hab:123 "the text of the chunk…"
+  // ═══════════════════════════════════════════════════════════════════════════
+  /*
+  const REF_SCHEME = {
+    // Canonical short keys per book — swap in Emet's map when the chunks land.
+    abbr: { Habakkuk: "Hab", John: "Jhn" },
+    prefix: "",          // optional scheme prefix, e.g. "emet." for the compiled ms
+    sep: ":",            // between book and location
+    chrSep: "",          // between chapter and verse — "" yields "Hab:123"
+    rangeSep: "-",
+    quote: { open: '"', close: '"' },
+  };
+
+  // Build a canonical reference from a chunk address.
+  // `chunk` = whatever the Emet chunker emits, kept minimal:
+  //   { book, chapter, verse?, verseEnd?, text? }
+  function buildReference(chunk) {
+    let s = REF_SCHEME.prefix + (REF_SCHEME.abbr[chunk.book] || chunk.book) + REF_SCHEME.sep + chunk.chapter;
+    if (chunk.verse != null) {
+      s += REF_SCHEME.chrSep + chunk.verse;
+      if (chunk.verseEnd != null && chunk.verseEnd !== chunk.verse) s += REF_SCHEME.rangeSep + chunk.verseEnd;
+    }
+    return s;
+  }
+
+  // Round-trip: parse a canonical reference back into a chunk address.
+  // Needed when search-by-reference / deep-linking lands. With chrSep="" the
+  // verse digits ride the chapter ("Hab:123" -> chapter 1, verse 23), so the
+  // caller supplies the chapter's verse-count to disambiguate the split.
+  function parseReference(ref, verseCountHint) {
+    const base = String(ref).slice(REF_SCHEME.prefix.length);
+    const si = base.indexOf(REF_SCHEME.sep);
+    const bookPart = base.slice(0, si), locPart = base.slice(si + 1);
+    const abbrToBook = Object.fromEntries(Object.entries(REF_SCHEME.abbr).map(([k, v]) => [v, k]));
+    let chapter = locPart, verse, verseEnd;
+    if (REF_SCHEME.chrSep) {
+      const cp = locPart.split(REF_SCHEME.chrSep);
+      chapter = cp[0];
+      const range = cp[1] ? cp[1].split(REF_SCHEME.rangeSep) : [];
+      if (range.length) { verse = range[0]; if (range[1]) verseEnd = range[1]; }
+    } else if (verseCountHint != null && locPart.length > String(verseCountHint).length) {
+      verse = locPart.slice(String(verseCountHint).length);
+      chapter = locPart.slice(0, String(verseCountHint).length);
+    }
+    return { book: abbrToBook[bookPart] || bookPart, chapter, verse, verseEnd };
+  }
+
+  // Copy-paste hook: given a selection (or a chunk), produce
+  //   Hab:123 "the chunk text"
+  // with the ref FIRST and the quoted text after.
+  function grabRefAndQuote(selection, chunk) {
+    const ref = buildReference(chunk);
+    const text = (selection && selection.toString ? selection.toString() : "") || chunk.text || "";
+    return ref + " " + REF_SCHEME.quote.open + text + REF_SCHEME.quote.close;
+  }
+
+  // ── Wire-in point (uncomment when Emet chunks land):
+  // document.getElementById("hl-copy")?.addEventListener("click", () => {
+  //   const desc = describeSelection(hlRange);
+  //   const out = grabRefAndQuote(hlRange, { book: app.book, chapter: app.chapter,
+  //     verse: desc.start && desc.start.verse, verseEnd: desc.end && desc.end.verse });
+  //   if (navigator.clipboard?.writeText) navigator.clipboard.writeText(out).catch(() => fallbackCopy(out));
+  //   else fallbackCopy(out);
+  // });
+  */
 
   function onReaderMouseDown(e) {
     if (e.pointerType === "mouse" && e.button !== 0) return;
