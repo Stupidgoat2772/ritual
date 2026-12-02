@@ -1100,12 +1100,6 @@
     return o;
   }
 
-    o.posBuf = gl.createBuffer(); o.sizeBuf = gl.createBuffer(); o.colBuf = gl.createBuffer(); o.phaseBuf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, o.posBuf); gl.bufferData(gl.ARRAY_BUFFER, o.pos.byteLength, gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, o.sizeBuf); gl.bufferData(gl.ARRAY_BUFFER, o.size.byteLength, gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, o.colBuf); gl.bufferData(gl.ARRAY_BUFFER, o.col.byteLength, gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, o.phaseBuf); gl.bufferData(gl.ARRAY_BUFFER, o.phase.byteLength, gl.DYNAMIC_DRAW);
-
   DATA_SOURCE
     .then(function (d) {
       DATA = d;
