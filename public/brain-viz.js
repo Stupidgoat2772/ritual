@@ -49,7 +49,7 @@
     // ── live relata pulses (Levi's tool pulls light up the synapses) ────────
     events: {
       enabled: true,
-      url: "https://relay.ritual-levi.com", // SSE /events on the relay
+      url: "https://relay.45-76-62-73.sslip.io", // SSE /events on the relay
       ttlMs: 1500,      // pulse lifetime — short, so cascades read as a chain of bursts
       // semantic (vector-space) hits glow warm against the cold field
       semanticColor: [1.0, 0.86, 0.55], // gold: semantic search hits
@@ -718,13 +718,13 @@
     // point pipeline as the verse dust — no DOM overlay.
     var nowMs = performance.now();
     var nAlive = 0, nPts = 0;
+    var PB = pulseBufs || (pulseBufs = makePulseArrays(gl, 192)); // 64 pulses x 3 sprites, once
     // camera forward (looking at the origin) — pulses behind the eye would
     // mirror-project as junk at the screen edge, so skip them until the
     // slow orbit brings their verse into view.
     var fx = -eyex, fy = -eyey, fz = -eyez;
     var fl = Math.sqrt(fx * fx + fy * fy + fz * fz) || 1;
     fx /= fl; fy /= fl; fz /= fl;
-    var PB = pulseBufs || (pulseBufs = makePulseArrays(gl, 192)); // 64 pulses x 3 sprites, allocated ONCE
     for (var pi = 0; pi < pulses.length; pi++) {
       var pg = pulses[pi];
       var age = (nowMs - pg.t) / CONFIG.events.ttlMs;
@@ -746,9 +746,9 @@
       // back/center bursts so the surface pops stay crisp.
       var flashT = Math.min(age / 0.20, 1);
       var flashW = Math.pow(1 - flashT, 0.5);
-      var p3 = nPts * 3; PB.pos[p3] = wxyz[0]; PB.pos[p3+1] = wxyz[1]; PB.pos[p3+2] = wxyz[2];
+      var p3 = nPts * 3; PB.pos[p3] = wxyz[0]; PB.pos[p3 + 1] = wxyz[1]; PB.pos[p3 + 2] = wxyz[2];
       PB.size[nPts] = 0.32 + 0.30 * flashT;
-      PB.col[p3] = flashW * 1.0; PB.col[p3+1] = flashW * 0.96; PB.col[p3+2] = flashW * 0.86;
+      PB.col[p3] = flashW * 1.0; PB.col[p3 + 1] = flashW * 0.96; PB.col[p3 + 2] = flashW * 0.86;
       PB.phase[nPts] = ph; nPts++;
       // The shockwave ring is now REAL geometry: the 3D sphere pass below
       // spawns, expands, and contracts it along with the light envelope.
@@ -768,20 +768,20 @@
       gl.uniform1f(P.time, t);
       gl.uniform1f(P.fogFront, PP.fog.front * EX);
       gl.uniform1f(P.boost, 10);
-      gl.bindBuffer(gl.ARRAY_BUFFER, pulseBufs.pos);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, pulseBufs.posBuf.subarray(0, nPts * 3));
+            gl.bindBuffer(gl.ARRAY_BUFFER, pulseBufs.posBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, pulseBufs.pos);
       gl.enableVertexAttribArray(PA.aPos);
       gl.vertexAttribPointer(PA.aPos, 3, gl.FLOAT, false, 0, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, pulseBufs.size);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, pulseBufs.sizeBuf.subarray(0, nPts));
+      gl.bindBuffer(gl.ARRAY_BUFFER, pulseBufs.sizeBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, pulseBufs.size);
       gl.enableVertexAttribArray(PA.aSize);
       gl.vertexAttribPointer(PA.aSize, 1, gl.FLOAT, false, 0, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, pulseBufs.col);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, pulseBufs.colBuf.subarray(0, nPts * 3));
+      gl.bindBuffer(gl.ARRAY_BUFFER, pulseBufs.colBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, pulseBufs.col);
       gl.enableVertexAttribArray(PA.aCol);
       gl.vertexAttribPointer(PA.aCol, 3, gl.FLOAT, false, 0, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, pulseBufs.phase);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, pulseBufs.phaseBuf.subarray(0, nPts));
+      gl.bindBuffer(gl.ARRAY_BUFFER, pulseBufs.phaseBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, pulseBufs.phase);
       gl.enableVertexAttribArray(PA.aPhase);
       gl.vertexAttribPointer(PA.aPhase, 1, gl.FLOAT, false, 0, 0);
       gl.drawArrays(gl.POINTS, 0, nPts);
@@ -1087,18 +1087,27 @@
   // per-frame), drawn through the same pipeline as the verse lines.
   var lastTw = 0, lastTh = 0;
   var pulseBufs = null; // lazily created GL buffers for the 3D pulse sprites
+
   function makePulseArrays(gl, cap) {
-    function newBuf(n) { var b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, n, gl.DYNAMIC_DRAW); return b; }
     var o = {
       pos: new Float32Array(cap * 3), size: new Float32Array(cap),
       col: new Float32Array(cap * 3), phase: new Float32Array(cap),
     };
-    o.posBuf = newBuf(o.pos.byteLength);
-    o.sizeBuf = newBuf(o.size.byteLength);
-    o.colBuf = newBuf(o.col.byteLength);
-    o.phaseBuf = newBuf(o.phase.byteLength);
+    ["posBuf", "sizeBuf", "colBuf", "phaseBuf"].forEach(function (name, i) {
+      var src = ["pos", "size", "col", "phase"][i];
+      var b = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, b);
+      gl.bufferData(gl.ARRAY_BUFFER, o[src].byteLength, gl.DYNAMIC_DRAW);
+      o[name] = b;
+    });
     return o;
   }
+
+  // ── boot ────────────────────────────────────────────────────────────────
+  var DATA = null;
+  var DATA_SOURCE = window.GRAPH_DATA
+    ? Promise.resolve(window.GRAPH_DATA)
+    : fetch("data/graph3d.json", { cache: "force-cache" }).then(function (r) { return r.json(); });
 
   DATA_SOURCE
     .then(function (d) {
