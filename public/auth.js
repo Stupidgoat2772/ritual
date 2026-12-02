@@ -1,6 +1,28 @@
 /* auth.js — Ritual auth: email + password, confirmation link on signup.
    Supabase stores the session in localStorage; RitualAuth.token() feeds
    the Authorization header for /api calls. */
+
+/* ── Curated release notes (shown in the Account card when signed in) ──
+   Edit the markdown between the backticks. It appears on next open.
+   Avoid backticks and ${ } inside the text (template-literal delimiters). */
+window.RITUAL_RELEASE_NOTES = `
+# Release Notes
+
+_Curated by the operator — edit the block at the top of auth.js._
+
+## Latest
+
+- **Highlights** — select any range of verses and mark it with a color.
+- **Tags** — attach comma-separated tags to any highlight; they ride with it.
+- **Ask Levi** — from any highlighted passage, send the whole range to Levi.
+- **Brain** — no more depth fog, and the verse web no longer vanishes when you drag.
+- **Account** — opening Account while signed in now shows these notes.
+
+## Coming soon
+
+- More on the way.
+`;
+
 (function () {
   "use strict";
 
@@ -218,17 +240,11 @@
     loadReleaseNotes();
   }
 
-  async function loadReleaseNotes() {
+  function loadReleaseNotes() {
     const el = document.getElementById("auth-notes");
     if (!el) return;
-    try {
-      const r = await fetch(`release-notes.md?v=${Date.now()}`, { cache: "no-store" });
-      if (!r.ok) throw new Error(String(r.status));
-      const md = await r.text();
-      el.innerHTML = renderNotesMarkdown(md) || '<div class="auth-hint">No release notes yet.</div>';
-    } catch {
-      el.innerHTML = '<div class="auth-hint">Release notes unavailable.</div>';
-    }
+    const md = window.RITUAL_RELEASE_NOTES || "";
+    el.innerHTML = renderNotesMarkdown(md) || '<div class="auth-hint">No release notes yet.</div>';
   }
 
   function renderNotesMarkdown(md) {
