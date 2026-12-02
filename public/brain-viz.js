@@ -35,7 +35,7 @@
       verse:  { base: 0.62, hub: 1.0, bright: 0.5 },
       pointScale: 0.55,
       glow: 0.006,         // halo strength: essentially gone (density prep)
-      core: 0.07,          // center strength: faint crisp dots
+      core: 0.04,          // center strength: faint crisp dots (dimmed — less hot-sun blowout)
       twinkle: 0.04,       // 0..0.3 amplitude
       fog: { front: 3.7, slope: 0.0, floor: 1.0 },   // depth fog DISABLED: no dim-with-distance
     },
@@ -59,9 +59,9 @@
     // ── synapse lines ──────────────────────────────────────────────────────
     edges: {
       // chapter skeleton: aggregated relata between chapters — thick but dim
-      chapter: { width: 1.3, alphaBase: 0.04, alphaCurve: 0.12, weightPower: 1.0 },
+      chapter: { width: 1.3, alphaBase: 0.022, alphaCurve: 0.07, weightPower: 1.0 },
       // verse-level relata: every single cross-reference — faint hairlines
-      verse:   { alphaBase: 0.008, alphaCurve: 0.05, weightPower: 0.5 },
+      verse:   { alphaBase: 0.004, alphaCurve: 0.028, weightPower: 0.5 },
       pulseBase: 0.88, pulseAmp: 0.12,
       fog: { front: 3.9, slope: 0.0, floor: 1.0 },   // depth fog DISABLED: no dim-with-distance
     },
