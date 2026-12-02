@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<meta name="theme-color" content="#05080f">
+<title>Levi</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>✦</text></svg>">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- ── AUTH (covers the app until a session is confirmed) ── -->
+  <div id="auth">
+    <div class="auth-inner">
+      <div class="auth-brand">
+        <div class="auth-mark">✦</div>
+        <h1>Levi</h1>
+        <p>A Bible scholar who actually believes. Ask him anything — he answers with the Word itself.</p>
+      </div>
+      <div id="auth-body"></div>
+      <p id="auth-note" class="err"></p>
+      <p class="auth-verse">The words of the LORD are pure words. — Psalm 12:6</p>
+    </div>
+  </div>
+
+  <!-- ── ACCOUNT SHEET ── -->
+  <div id="account-sheet" class="hidden">
+    <div class="sheet-scrim"></div>
+    <div class="sheet">
+      <div class="sheet-title">Account</div>
+      <div id="sheet-email" class="sheet-email"></div>
+      <div id="sheet-balance" class="sheet-balance"></div>
+      <button id="sheet-signout" class="sheet-signout">Sign out</button>
+      <button id="sheet-close" class="sheet-close">Close</button>
+    </div>
+  </div>
+
+  <!-- ── CHAT SHELL ── -->
+  <header>
+    <div class="brand">Levi <i>· scripture mind</i></div>
+    <div class="spacer"></div>
+    <span class="chip" id="relay">…</span>
+    <span class="chip" id="balance">—</span>
+    <button class="chip account-btn" id="account-btn" title="Account">Account</button>
+  </header>
+
+  <div class="toolbar">
+    <div class="usage" id="usage">Free · unlimited · 0 turns this session</div>
+    <select id="mode">
+      <option value="free">Free</option>
+      <option value="pro">Pro</option>
+    </select>
+  </div>
+
+  <main id="log"><div class="empty">Ask Levi a question — he answers with the Word itself.</div></main>
+
+  <form id="composer">
+    <textarea id="ask-input" rows="1" placeholder="Ask Levi…  (/study for a deep study)" autocomplete="off"></textarea>
+    <button class="ask" id="ask-btn" type="submit">Ask</button>
+  </form>
+
+<script>
+// Public by design (RLS is the boundary) — same key the Ritual web ships.
+window.RITUAL_SUPABASE = { url: "https://ytdqqnhvcxqgtrllmimo.supabase.co", key: "sb_publishable_HToEcHXER8w55aaDc5VOIA_BEyjOf-9" };
+// Google OAuth WEB client id (also the Supabase provider's Client ID).
+// The native sign-in mints ID tokens against this audience. Fill it in to
+// unlock the in-app Google sheet; empty = browser-flow fallback.
+window.LEVI_GOOGLE_WEB_CLIENT_ID = "788104867734-8mg5ds8a7p55ipgc7vnk1m29l4ofvlmu.apps.googleusercontent.com";
+</script>
+<script src="vendor/supabase.min.js"></script>
+<script src="app.js"></script>
+<script src="auth.js"></script>
+<script src="chat.js"></script>
+</body>
+</html>

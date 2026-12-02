@@ -1,0 +1,16 @@
+{
+  "appId": "com.flowforge.levi",
+  "appName": "Levi",
+  "webDir": "www",
+  "backgroundColor": "#05080f",
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 400,
+      "backgroundColor": "#05080f",
+      "showSpinner": false,
+      "androidScaleType": "CENTER_CROP"
+    },
+    "StatusBar": { "style": "DARK" }
+  },
+  "server": { "androidScheme": "https" }
+}
