@@ -33,7 +33,8 @@
   });
   const mapHighlight = (r) => ({ id: r.id, ref: r.ref, targetRef: r.ref, text: r.text, color: r.color || "gold", tags: parse(r.tags, []), createdAt: r.created_at });
   const mapTag = (r) => ({ id: r.id, name: r.name });
-  const MAPPERS = { notebooks: mapNotebook, flashcards: mapFlashcard, highlights: mapHighlight, tags: mapTag };
+  const mapDeck = (r) => ({ id: r.id, title: r.title, description: r.description, config: parse(r.config, {}), cards: parse(r.cards, []), createdAt: r.created_at, updatedAt: r.updated_at });
+  const MAPPERS = { notebooks: mapNotebook, flashcards: mapFlashcard, highlights: mapHighlight, tags: mapTag, decks: mapDeck };
 
   async function listAll(table) {
     assertReady();
@@ -83,6 +84,29 @@
     await db().execute("DELETE FROM highlights WHERE id = ?", [id]);
   }
 
+  async function createDeck({ title, description }) {
+    assertReady();
+    const id = uuid();
+    await db().execute(
+      "INSERT INTO decks (id, user_id, title, description, config, cards, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      [id, uid(), title || "Untitled deck", description || "", "{}", "[]", now(), now()]
+    );
+    return { id, title: title || "Untitled deck", description: description || "", config: {}, cards: [], createdAt: now(), updatedAt: now() };
+  }
+
+  async function updateDeck(id, { title, description, config, cards }) {
+    assertReady();
+    await db().execute(
+      "UPDATE decks SET title = ?, description = ?, config = ?, cards = ?, updated_at = ? WHERE id = ?",
+      [title || "Untitled deck", description || "", JSON.stringify(config || {}), JSON.stringify(cards || []), now(), id]
+    );
+  }
+
+  async function deleteDeck(id) {
+    assertReady();
+    await db().execute("DELETE FROM decks WHERE id = ?", [id]);
+  }
+
   async function createFlashcard(f) {
     assertReady();
     const id = uuid();
@@ -97,5 +121,5 @@
              lexical: f.lexical || {}, extra: f.extra || {}, sourceRef: f.sourceRef || "", tags: f.tags || [] };
   }
 
-  window.RitualData = { listAll, createNotebook, updateNotebookNotes, createFlashcard, createHighlight, updateHighlight, deleteHighlight, get ready() { return !!db() && !!uid(); } };
+  window.RitualData = { listAll, createNotebook, updateNotebookNotes, createFlashcard, createHighlight, updateHighlight, deleteHighlight, createDeck, updateDeck, deleteDeck, get ready() { return !!db() && !!uid(); } };
 })();

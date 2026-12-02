@@ -50,7 +50,7 @@
     drag: null, gyro: { x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: 0 },
     audio: null, viz: null, seed: Math.random() * 1000, layers: makeLayers(),
     online: true, status: null,
-    notebooks: [], flashcards: [], highlights: [], tags: [], quizzes: [],
+    notebooks: [], flashcards: [], highlights: [], tags: [], quizzes: [], decks: [],
     quiz: null, quizIndex: 0, quizRevealed: false,
     activeWord: null, bgProducerStarted: false,
     // Chat state
@@ -119,7 +119,8 @@
       tab.addEventListener("click", () => {
         const kind = tab.dataset.center;
         if (kind === "scripture") focus.setFocus("scripture");
-        else if (kind === "notebook" || kind === "recall") focus.setFocus("coming-soon", kind);
+        else if (kind === "notebook") focus.setFocus("coming-soon", kind);
+        else if (kind === "recall") { focus.setFocus("recall"); renderRecallDecks(); }
         else if (kind === "studies") { focus.setFocus("studies"); openStudiesGraph(); }
         else if (kind === "levi") focus.setFocus("levi");
         else if (kind === "enrichment") { focus.setFocus("enrichment"); loadInterlinearBible(); }
@@ -758,6 +759,7 @@
     bindNotebookEditor();
     bindRecallSubtabs();
     bindRecallCardForm();
+    bindRecall();
     checkStatus();
     loadStudies();
     loadStudyStores();
@@ -845,6 +847,19 @@
           if (content) content.classList.add("active");
         });
       });
+    });
+
+    // Levi is active (relay pulses) → surface his panel. Only when the right
+    // pane is CLOSED, so we never yank the user off whatever they're reading.
+    document.addEventListener("ritual-relay-activity", () => {
+      const right = document.getElementById("read-right");
+      if (!right || !right.classList.contains("hidden")) return;
+      right.classList.remove("hidden");
+      const bar = right.querySelector(".panel-tabs");
+      if (bar) {
+        bar.querySelectorAll(".panel-tab").forEach((x) => x.classList.toggle("active", x.dataset.panel === "chat"));
+        right.querySelectorAll(":scope > .panel-content").forEach((c) => c.classList.toggle("active", c.dataset.panel === "chat"));
+      }
     });
   }
 
@@ -1484,6 +1499,7 @@
       loadCollection("highlights", "/api/highlights"),
       loadCollection("tags", "/api/tags"),
       loadCollection("quizzes", "/api/quizzes"),
+      loadCollection("decks", "/api/decks"),
     ]);
     renderNotebookSelect();
     renderRecallWords();
@@ -1492,11 +1508,12 @@
     applyStoredHighlights();
     renderRecallStudies();
     renderRecallQuizzes();
+    renderRecallDecks();
   }
 
   async function loadCollection(key, path) {
     // PowerSync-backed local reads (instant); API fallback for the rest.
-    const tableMap = { notebooks: "notebooks", flashcards: "flashcards", highlights: "highlights", tags: "tags" };
+    const tableMap = { notebooks: "notebooks", flashcards: "flashcards", highlights: "highlights", tags: "tags", decks: "decks" };
     const table = tableMap[key];
     if (table && window.RitualData?.ready) {
       try { app[key] = await window.RitualData.listAll(table); return; } catch { app[key] = []; return; }
@@ -1540,6 +1557,152 @@
         <div class="recall-card-body">${esc(h.text || "")}</div>
       </div>`;
     }).join("");
+  }
+
+  // ── RECALL: decks (deck builder + management) ──────────────────────────
+  function renderRecallDecks() {
+    const decks = app.decks || [];
+    const html = decks.length
+      ? decks.map((d) => `<div class="recall-deck" data-deck-id="${esc(d.id)}">
+          <div class="recall-deck-title">${esc(d.title)}</div>
+          <div class="recall-deck-meta">${(d.cards || []).length} cards</div>
+          <div class="recall-deck-actions">
+            <button class="recall-btn" data-deck-edit="${esc(d.id)}" type="button">Edit</button>
+            <button class="recall-btn" data-deck-recall="${esc(d.id)}" type="button">Recall</button>
+            <button class="recall-btn danger" data-deck-delete="${esc(d.id)}" type="button">Delete</button>
+          </div>
+        </div>`).join("")
+      : '<div class="levi-empty">No decks yet — create one and add cards.</div>';
+    ["recall-decks", "panel-recall-decks", "rpanel-recall-decks"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = html;
+    });
+  }
+
+  function deckById(id) { return (app.decks || []).find((d) => d.id === id); }
+
+  function cardLabel(c) {
+    if (c.type === "highlight") {
+      const h = app.highlights.find((x) => x.id === c.ref);
+      return h ? `Highlight · ${h.ref || ""} · ${(h.text || "").slice(0, 40)}` : "Highlight (missing)";
+    }
+    if (c.type === "flashcard") {
+      const f = app.flashcards.find((x) => x.id === c.ref);
+      return f ? `Card · ${f.front || f.back || ""}` : "Card (missing)";
+    }
+    if (c.type === "verse") return `Verse · ${c.ref}`;
+    return c.ref || "?";
+  }
+
+  function renderDeckCards(deck) {
+    const el = document.getElementById("recall-editor-cards");
+    if (!el) return;
+    const cards = deck.cards || [];
+    el.innerHTML = cards.length
+      ? cards.map((c, i) => `<div class="recall-card-row">
+          <span class="recall-card-label">${esc(cardLabel(c))}</span>
+          <button class="recall-btn danger" data-card-remove="${i}" type="button">Remove</button>
+        </div>`).join("")
+      : '<div class="levi-empty">No cards yet — add some below.</div>';
+    el.querySelectorAll("[data-card-remove]").forEach((b) => b.addEventListener("click", () => {
+      deck.cards.splice(parseInt(b.dataset.cardRemove, 10), 1);
+      saveDeck(deck); renderDeckCards(deck);
+    }));
+  }
+
+  function renderAddHighlights(deck) {
+    const el = document.getElementById("recall-add-highlights");
+    if (!el) return;
+    const inDeck = new Set((deck.cards || []).filter((c) => c.type === "highlight").map((c) => c.ref));
+    const avail = app.highlights.filter((h) => !inDeck.has(h.id));
+    el.innerHTML = avail.length
+      ? avail.map((h) => `<div class="recall-add-row">
+          <span class="recall-add-label">${esc(h.ref || "")} · ${esc((h.text || "").slice(0, 50))}</span>
+          <button class="recall-btn" data-add-highlight="${esc(h.id)}" type="button">Add</button>
+        </div>`).join("")
+      : '<div class="levi-empty">No highlights to add.</div>';
+    el.querySelectorAll("[data-add-highlight]").forEach((b) => b.addEventListener("click", () => {
+      deck.cards.push({ type: "highlight", ref: b.dataset.addHighlight });
+      saveDeck(deck); renderDeckCards(deck); renderAddHighlights(deck);
+    }));
+  }
+
+  function renderAddFlashcards(deck) {
+    const el = document.getElementById("recall-add-flashcards");
+    if (!el) return;
+    const inDeck = new Set((deck.cards || []).filter((c) => c.type === "flashcard").map((c) => c.ref));
+    const avail = app.flashcards.filter((f) => !inDeck.has(f.id));
+    el.innerHTML = avail.length
+      ? avail.map((f) => `<div class="recall-add-row">
+          <span class="recall-add-label">${esc(f.kind || "card")} · ${esc(f.front || f.back || "")}</span>
+          <button class="recall-btn" data-add-flashcard="${esc(f.id)}" type="button">Add</button>
+        </div>`).join("")
+      : '<div class="levi-empty">No flashcards to add.</div>';
+    el.querySelectorAll("[data-add-flashcard]").forEach((b) => b.addEventListener("click", () => {
+      deck.cards.push({ type: "flashcard", ref: b.dataset.addFlashcard });
+      saveDeck(deck); renderDeckCards(deck); renderAddFlashcards(deck);
+    }));
+  }
+
+  function renderRecallEditor(deck) {
+    const el = document.getElementById("recall-editor");
+    if (!el) return;
+    el.classList.remove("hidden");
+    el.innerHTML = `
+      <div class="recall-editor-head">
+        <input id="recall-deck-title" class="recall-input" type="text" value="${esc(deck.title)}" placeholder="Deck title" spellcheck="false">
+        <button id="recall-deck-save" class="recall-btn primary" type="button">Save</button>
+        <button id="recall-deck-close" class="recall-btn" type="button">Done</button>
+      </div>
+      <div class="recall-editor-cards" id="recall-editor-cards"></div>
+      <div class="recall-editor-add">
+        <div class="recall-add-section">
+          <div class="recall-add-title">Add highlights</div>
+          <div id="recall-add-highlights" class="recall-add-list"></div>
+        </div>
+        <div class="recall-add-section">
+          <div class="recall-add-title">Add flashcards</div>
+          <div id="recall-add-flashcards" class="recall-add-list"></div>
+        </div>
+      </div>`;
+    document.getElementById("recall-deck-title").addEventListener("input", (e) => { deck.title = e.target.value; });
+    document.getElementById("recall-deck-save").addEventListener("click", () => { saveDeck(deck); toast("Deck saved"); });
+    document.getElementById("recall-deck-close").addEventListener("click", () => { el.classList.add("hidden"); });
+    renderDeckCards(deck);
+    renderAddHighlights(deck);
+    renderAddFlashcards(deck);
+  }
+
+  async function saveDeck(deck) {
+    if (window.RitualData?.ready) {
+      try { await window.RitualData.updateDeck(deck.id, { title: deck.title, description: deck.description, config: deck.config, cards: deck.cards }); } catch {}
+    }
+    renderRecallDecks();
+  }
+
+  function bindRecall() {
+    document.getElementById("recall-new-deck")?.addEventListener("click", async () => {
+      if (!window.RitualData?.ready) { toast("Sign in to create decks"); return; }
+      const d = await window.RitualData.createDeck({ title: "Untitled deck" });
+      app.decks.unshift(d);
+      renderRecallDecks();
+      renderRecallEditor(d);
+    });
+    document.getElementById("recall-random")?.addEventListener("click", () => toast("Random deck — study session coming soon"));
+    document.addEventListener("click", (e) => {
+      const edit = e.target.closest("[data-deck-edit]");
+      const del = e.target.closest("[data-deck-delete]");
+      const recall = e.target.closest("[data-deck-recall]");
+      if (edit) { const d = deckById(edit.dataset.deckEdit); if (d) { focus.setFocus("recall"); renderRecallEditor(d); } }
+      else if (del) {
+        const d = deckById(del.dataset.deckDelete);
+        if (d && confirm(`Delete deck "${d.title}"?`)) {
+          app.decks = app.decks.filter((x) => x.id !== d.id);
+          if (window.RitualData?.ready) window.RitualData.deleteDeck(d.id).catch(() => {});
+          renderRecallDecks();
+        }
+      } else if (recall) { toast("Study session coming soon"); }
+    });
   }
 
   function renderRecallStudies() {

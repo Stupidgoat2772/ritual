@@ -60,6 +60,15 @@
         markdown: column.text,
         created_at: column.text,
       }),
+      decks: new Table({
+        user_id: column.text,
+        title: column.text,
+        description: column.text,
+        config: column.text,
+        cards: column.text,
+        created_at: column.text,
+        updated_at: column.text,
+      }),
     });
   }
 

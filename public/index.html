@@ -96,7 +96,11 @@
 
       <!-- RECALL TAB: coming soon -->
       <div id="panel-recall" class="panel-content" data-panel="recall">
-        <div class="panel-coming-soon">Coming soon. Thank you for your support</div>
+        <div class="panel-section-header">
+          <span class="panel-section-title">Recall</span>
+          <button class="panel-move-btn" type="button" data-focus="recall">Move to center</button>
+        </div>
+        <div id="panel-recall-decks" class="panel-list"></div>
       </div>
 
       <!-- CHAT TAB: Levi chat interface -->
@@ -213,6 +217,21 @@
               </div>
               <div id="ilb-answer-body" class="ilb-answer-body"></div>
             </div>
+          </div>
+        </div>
+
+        <!-- Recall (deck builder + study) -->
+        <div id="focus-recall" class="focus-content" data-focus="recall">
+          <div class="recall-workbench">
+            <div class="recall-head">
+              <div class="recall-title">Recall</div>
+              <div class="recall-actions">
+                <button id="recall-new-deck" class="recall-btn primary" type="button">New deck</button>
+                <button id="recall-random" class="recall-btn" type="button">Random deck</button>
+              </div>
+            </div>
+            <div id="recall-decks" class="recall-decks"></div>
+            <div id="recall-editor" class="recall-editor hidden"></div>
           </div>
         </div>
 
@@ -357,7 +376,11 @@
           </div>
 
           <div class="panel-content" data-panel="recall">
-            <div class="panel-coming-soon">Coming soon. Thank you for your support</div>
+            <div class="panel-section-header">
+              <span class="panel-section-title">Recall</span>
+              <button class="panel-move-btn" type="button" data-focus="recall">Move to center</button>
+            </div>
+            <div id="rpanel-recall-decks" class="panel-list"></div>
           </div>
 
           <div class="panel-content" data-panel="studies">
@@ -427,7 +450,7 @@
     <script src="vendor/butterchurn.min.js"></script>
     <script src="engine/ritual-viz.js"></script>
     <script src="kjv-data.js"></script>
-    <script src="brain-viz.js?v=20261202c"></script>
+    <script src="brain-viz.js?v=20261202d"></script>
     <script src="version.js?v=20261124e"></script>
     <script src="dev.js?v=20261124e"></script>
     <script src="vendor/supabase.min.js"></script>
@@ -446,9 +469,9 @@
       document.dispatchEvent(new CustomEvent("ritual-powersync-lib", {}));
     </script>
     <script src="powersync-config.js?v=20261124e"></script>
-    <script src="powersync.js?v=20261202b"></script>
-    <script src="data-layer.js?v=20261202c"></script>
-    <script src="ritual.js?v=20261202e"></script>
+    <script src="powersync.js?v=20261202c"></script>
+    <script src="data-layer.js?v=20261202d"></script>
+    <script src="ritual.js?v=20261202f"></script>
     <div id="memorial" class="memorial">In loving memory of Levi Graham</div>
   </body>
 </html>

@@ -1051,6 +1051,8 @@
           var refs = d.refs || [];
           var kind = d.kind || "relata";
           for (var i = 0; i < refs.length; i++) pushPulse(parseRefToNode(refs[i]), kind);
+          // Tell the app Levi is active so it can surface his panel.
+          document.dispatchEvent(new CustomEvent("ritual-relay-activity", { detail: { kind: kind } }));
         } catch (e) { /* ignore malformed */ }
       };
       es.onerror = function () { STATS.events = "failed"; };
