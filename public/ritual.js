@@ -27,7 +27,7 @@
   let API_BASE = (forceProducer || (isLocalHost && !forceClient)) ? "" : (apiBaseCandidates[0] || "");
   // Generation relay — streams chat/study with no serverless 300s wall.
   // Override via window.RITUAL_RELAY_BASE (set in index.html) if it moves.
-  const RELAY_BASE = String(window.RITUAL_RELAY_BASE || "https://relay.ritual-levi.com").trim().replace(/\/+$/, "");
+  const RELAY_BASE = String(window.RITUAL_RELAY_BASE || "https://relay.45-76-62-73.sslip.io").trim().replace(/\/+$/, "");
   const DAILY_QUERY_LIMIT = 6;
   const FIXED_VISUAL = { id: "levi", name: "Levi", tendrils: 3, particles: 6, warmth: 0.15, shimmer: 0, streak: 0 };
 
