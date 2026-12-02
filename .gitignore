@@ -6,3 +6,9 @@ node_modules
 next-env.d.ts
 .env*
 public/version.json
+# mobile (Capacitor) build outputs
+mobile/node_modules/
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/capacitor-cordova-android-plugins/
