@@ -91,6 +91,10 @@ mark.hl-red { background: rgba(225, 95, 95, 0.32); }
 .hl-btn { font-family: system-ui, sans-serif; font-size: 11px; letter-spacing: 0; padding: 3px 8px; border: 1px solid rgba(120, 150, 210, 0.2); border-radius: 5px; background: rgba(20, 28, 44, 0.7); color: rgba(215, 225, 240, 0.85); cursor: pointer; }
 .hl-btn:hover { background: rgba(30, 40, 60, 0.9); }
 .hl-dismiss { padding: 3px 6px; font-size: 13px; line-height: 1; color: rgba(180, 190, 210, 0.6); }
+.hl-tags { font-family: system-ui, sans-serif; font-size: 11.5px; color: #e8eefc; background: rgba(20, 28, 44, 0.7); border: 1px solid rgba(120, 150, 210, 0.24); border-radius: 5px; padding: 4px 8px; width: 130px; outline: none; }
+.hl-tags:focus { border-color: rgba(216, 178, 80, 0.6); }
+.hl-ask { color: #f5e9c8; border-color: rgba(216, 178, 80, 0.4); }
+.recall-card-tags { margin-left: 6px; }
 
 /* ── Slim, quiet scrollbars everywhere ───────────────────────── */
 * {
@@ -3883,6 +3887,26 @@ body.enrich-open .enrich-toggle {
   padding: 2px 0 4px;
   border-bottom: 1px solid rgba(120, 150, 210, 0.12);
 }
+
+.auth-userbar { display: flex; flex-direction: column; gap: 2px; }
+
+.auth-notes {
+  max-height: 52vh;
+  overflow-y: auto;
+  padding: 4px 2px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: rgba(205, 218, 240, 0.9);
+}
+.auth-notes h2 { font-size: 16px; color: #e9dcb4; margin: 4px 0 8px; letter-spacing: 0.02em; }
+.auth-notes h3 { font-size: 14.5px; color: #dfe9ff; margin: 10px 0 6px; }
+.auth-notes h4 { font-size: 13px; color: rgba(190, 205, 230, 0.95); margin: 8px 0 4px; }
+.auth-notes p { margin: 6px 0; }
+.auth-notes ul, .auth-notes ol { margin: 6px 0 6px 20px; }
+.auth-notes li { margin: 3px 0; }
+.auth-notes code { font-family: ui-monospace, monospace; background: rgba(30, 40, 60, 0.6); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+.auth-notes strong { color: #fff; }
+.auth-notes em { color: #d2af5a; }
 
 /* ── Version chip (hover-reveal on top bar) ─────────────────── */
 .version-chip {

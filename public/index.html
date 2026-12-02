@@ -417,6 +417,8 @@
       <button type="button" class="hl-swatch" data-color="violet" title="Violet" aria-label="Violet"></button>
       <button type="button" class="hl-swatch" data-color="green" title="Green" aria-label="Green"></button>
       <button type="button" class="hl-swatch" data-color="red" title="Red" aria-label="Red"></button>
+      <input id="hl-tags" class="hl-tags" type="text" placeholder="tags (comma separated)" aria-label="Highlight tags" spellcheck="false">
+      <button type="button" id="hl-ask" class="hl-btn hl-ask" title="Ask Levi about this passage">Ask Levi</button>
       <button type="button" id="hl-copy" class="hl-btn" title="Copy selection">Copy</button>
       <button type="button" id="hl-dismiss" class="hl-btn hl-dismiss" aria-label="Dismiss">&#215;</button>
     </div>
@@ -429,7 +431,7 @@
     <script src="dev.js?v=20261124e"></script>
     <script src="vendor/supabase.min.js"></script>
     <script src="supabase-config.js"></script>
-    <script src="auth.js?v=20261202a"></script>
+    <script src="auth.js?v=20261202b"></script>
     <script type="importmap">
       {
         "imports": { "@powersync/web": "/vendor/powersync/powersync.mjs" }
@@ -443,9 +445,9 @@
       document.dispatchEvent(new CustomEvent("ritual-powersync-lib", {}));
     </script>
     <script src="powersync-config.js?v=20261124e"></script>
-    <script src="powersync.js?v=20261124e"></script>
-    <script src="data-layer.js?v=20261124e"></script>
-    <script src="ritual.js?v=20261126ac"></script>
+    <script src="powersync.js?v=20261202b"></script>
+    <script src="data-layer.js?v=20261202b"></script>
+    <script src="ritual.js?v=20261202b"></script>
     <div id="memorial" class="memorial">In loving memory of Levi Graham</div>
   </body>
 </html>

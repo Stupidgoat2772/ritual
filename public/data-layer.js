@@ -31,7 +31,7 @@
     lexical: parse(r.lexical, {}), extra: parse(r.extra, {}),
     sourceRef: r.source_ref, tags: parse(r.tags, []),
   });
-  const mapHighlight = (r) => ({ id: r.id, ref: r.ref, text: r.text, createdAt: r.created_at });
+  const mapHighlight = (r) => ({ id: r.id, ref: r.ref, targetRef: r.ref, text: r.text, color: r.color || "gold", tags: parse(r.tags, []), createdAt: r.created_at });
   const mapTag = (r) => ({ id: r.id, name: r.name });
   const MAPPERS = { notebooks: mapNotebook, flashcards: mapFlashcard, highlights: mapHighlight, tags: mapTag };
 
@@ -60,6 +60,16 @@
     );
   }
 
+  async function createHighlight({ ref, text, color, tags }) {
+    assertReady();
+    const id = uuid();
+    await db().execute(
+      "INSERT INTO highlights (id, user_id, ref, text, color, tags, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      [id, uid(), ref || "", text || "", color || "gold", JSON.stringify(tags || []), now()]
+    );
+    return { id, ref, text, color: color || "gold", tags: tags || [], createdAt: now() };
+  }
+
   async function createFlashcard(f) {
     assertReady();
     const id = uuid();
@@ -74,5 +84,5 @@
              lexical: f.lexical || {}, extra: f.extra || {}, sourceRef: f.sourceRef || "", tags: f.tags || [] };
   }
 
-  window.RitualData = { listAll, createNotebook, updateNotebookNotes, createFlashcard, get ready() { return !!db() && !!uid(); } };
+  window.RitualData = { listAll, createNotebook, updateNotebookNotes, createFlashcard, createHighlight, get ready() { return !!db() && !!uid(); } };
 })();

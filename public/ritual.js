@@ -1532,10 +1532,13 @@
     const el = document.getElementById("recall-highlights-list");
     if (!el) return;
     if (!app.highlights.length) { el.innerHTML = '<div class="levi-empty">No highlights yet.</div>'; return; }
-    el.innerHTML = app.highlights.map((h) => `<div class="recall-card" style="border-left:3px solid ${esc(h.color || "gold")}">
-      <div class="recall-card-kicker">${esc(h.targetRef || "")}</div>
-      <div class="recall-card-body">${esc(h.text || "")}</div>
-    </div>`).join("");
+    el.innerHTML = app.highlights.map((h) => {
+      const tg = (h.tags || []).map((t) => `<span class="nb-entry-tag">${esc(t)}</span>`).join("");
+      return `<div class="recall-card" style="border-left:3px solid ${esc(h.color || "gold")}">
+        <div class="recall-card-kicker">${esc(h.targetRef || h.ref || "")}${tg ? `<span class="recall-card-tags">${tg}</span>` : ""}</div>
+        <div class="recall-card-body">${esc(h.text || "")}</div>
+      </div>`;
+    }).join("");
   }
 
   function renderRecallStudies() {
@@ -1821,7 +1824,7 @@
   // ── READER TEXT HIGHLIGHT (sub-verse ranges for the Highlights feature) ──
   // WIP: highlighting is disabled. Flip to true to re-enable the floating
   // highlight bar + storage (single-click enrichment still works either way).
-  const HIGHLIGHTS_ENABLED = false;
+  const HIGHLIGHTS_ENABLED = true;
   let hlRange = null;
 
   function verseAnchorAt(node, offset) {
@@ -1854,14 +1857,21 @@
     return { start, end, text, ref };
   }
 
-  function applyHighlight(range, color) {
+  function applyHighlight(range, color, tags) {
     const desc = describeSelection(range);
     if (!desc.text.trim()) return;
-    app.highlights.push({
+    tags = (tags || []).map((t) => String(t).trim()).filter(Boolean);
+    const hl = {
       id: "hl-" + Date.now(),
-      ref: desc.ref, targetRef: desc.ref, text: desc.text, color,
+      ref: desc.ref, targetRef: desc.ref, text: desc.text, color, tags,
       start: desc.start, end: desc.end, createdAt: Date.now(),
-    });
+    };
+    app.highlights.push(hl);
+    if (window.RitualData?.ready) {
+      window.RitualData.createHighlight({ ref: desc.ref, text: desc.text, color, tags })
+        .then((saved) => { if (saved?.id) hl.id = saved.id; })
+        .catch(() => {});
+    }
     // Wrap the overlap inside each verse-body (handles cross-verse ranges).
     // Use absolute character offsets from the verse list's start so each
     // body's boundary is unambiguous, and marks don't shift later offsets
@@ -1897,7 +1907,7 @@
     }
     window.getSelection()?.removeAllRanges?.();
     renderRecallHighlights();
-    toast("Highlight added");
+    toast(tags.length ? `Highlight added · ${tags.join(", ")}` : "Highlight added");
   }
 
   function showHighlightBar(range) {
@@ -1926,11 +1936,27 @@
   function bindHighlightBar() {
     const bar = document.getElementById("highlight-bar");
     if (!bar) return;
+    function readTags() {
+      const inp = document.getElementById("hl-tags");
+      return inp ? inp.value.split(",").map((t) => t.trim()).filter(Boolean) : [];
+    }
     bar.querySelectorAll(".hl-swatch").forEach((s) => s.addEventListener("click", () => {
       if (!hlRange) return;
-      applyHighlight(hlRange, s.dataset.color);
+      applyHighlight(hlRange, s.dataset.color, readTags());
+      const inp = document.getElementById("hl-tags"); if (inp) inp.value = "";
       hideHighlightBar();
     }));
+    document.getElementById("hl-ask")?.addEventListener("click", () => {
+      if (!hlRange) return;
+      const desc = describeSelection(hlRange);
+      askLeviStream({
+        endpoint: "/verse",
+        payload: { ref: desc.ref, text: desc.text, mode: app.leviMode },
+        title: desc.ref || "Highlighted passage",
+        sub: desc.text.slice(0, 110),
+      });
+      hideHighlightBar();
+    });
     document.getElementById("hl-copy")?.addEventListener("click", () => {
       if (!hlRange) return;
       const txt = hlRange.toString();

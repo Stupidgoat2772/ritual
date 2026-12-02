@@ -201,9 +201,11 @@
     if (!body) return;
     body.innerHTML = `
       <div class="auth-section">
-        <div class="auth-info">Signed in as <strong>${esc(session.user.email)}</strong></div>
-        <div class="auth-balance" id="auth-balance">Levi balance: —</div>
-        <div class="auth-hint">Pro credits never expire, you can bank 300 max</div>
+        <div class="auth-userbar">
+          <div class="auth-info">Signed in as <strong>${esc(session.user.email)}</strong></div>
+          <div class="auth-balance" id="auth-balance">Levi balance: —</div>
+        </div>
+        <div id="auth-notes" class="auth-notes"><div class="auth-hint">Loading release notes…</div></div>
         <div class="auth-footer-row">
           <button id="auth-logout" class="auth-btn" type="button">Log out</button>
         </div>
@@ -213,6 +215,43 @@
       session = null; clearAccountGlobals(); notify(); refresh();
     });
     loadBalance();
+    loadReleaseNotes();
+  }
+
+  async function loadReleaseNotes() {
+    const el = document.getElementById("auth-notes");
+    if (!el) return;
+    try {
+      const r = await fetch(`release-notes.md?v=${Date.now()}`, { cache: "no-store" });
+      if (!r.ok) throw new Error(String(r.status));
+      const md = await r.text();
+      el.innerHTML = renderNotesMarkdown(md) || '<div class="auth-hint">No release notes yet.</div>';
+    } catch {
+      el.innerHTML = '<div class="auth-hint">Release notes unavailable.</div>';
+    }
+  }
+
+  function renderNotesMarkdown(md) {
+    // tiny md -> html (headings, bold/italic, unordered + ordered lists, paragraphs)
+    const inlineMd = (s) => esc(s)
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>");
+    const lines = String(md || "").split("\n");
+    let html = "", list = null;
+    const flush = () => { if (list) { html += `</${list}>`; list = null; } };
+    for (let ln of lines) {
+      const t = ln.trimEnd();
+      if (/^###\s+/.test(t)) { flush(); html += `<h4>${inlineMd(t.slice(4))}</h4>`; }
+      else if (/^##\s+/.test(t)) { flush(); html += `<h3>${inlineMd(t.slice(3))}</h3>`; }
+      else if (/^#\s+/.test(t)) { flush(); html += `<h2>${inlineMd(t.slice(2))}</h2>`; }
+      else if (/^[-*]\s+/.test(t)) { if (list !== "ul") { flush(); html += "<ul>"; list = "ul"; } html += `<li>${inlineMd(t.replace(/^[-*]\s+/, ""))}</li>`; }
+      else if (/^\d+\.\s+/.test(t)) { if (list !== "ol") { flush(); html += "<ol>"; list = "ol"; } html += `<li>${inlineMd(t.replace(/^\d+\.\s+/, ""))}</li>`; }
+      else if (t.trim() === "") { flush(); }
+      else { flush(); html += `<p>${inlineMd(t)}</p>`; }
+    }
+    flush();
+    return html;
   }
 
   function clearAccountGlobals() {

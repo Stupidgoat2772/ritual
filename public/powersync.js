@@ -42,6 +42,8 @@
         user_id: column.text,
         ref: column.text,
         text: column.text,
+        color: column.text,
+        tags: column.text,
         created_at: column.text,
       }),
       tags: new Table({
@@ -76,7 +78,7 @@
       const { UpdateType } = window.PowerSync;
       // Postgres types that arrive from sync as JSON strings and must be
       // real arrays/objects again before supabase-js uploads them.
-      const ARRAY_COLS = { notebooks: ["tags", "notes"], flashcards: ["tags"] };
+      const ARRAY_COLS = { notebooks: ["tags", "notes"], flashcards: ["tags"], highlights: ["tags"] };
       const JSON_COLS = { flashcards: ["lexical", "extra"] };
       try {
         for (const op of transaction.crud) {
