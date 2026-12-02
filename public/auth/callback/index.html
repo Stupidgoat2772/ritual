@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Returning to Levi…</title>
+<style>
+  body { background:#05080f; color:#e8eefc; font-family:Georgia,serif;
+         display:flex; flex-direction:column; align-items:center; justify-content:center;
+         height:100vh; margin:0; gap:14px; }
+  p { color:#a0b4dc; font-style:italic; }
+  a { color:#f5e9c8; border:1px solid rgba(255,200,110,.35); padding:10px 22px;
+      border-radius:12px; text-decoration:none; font-size:15px; }
+</style>
+</head>
+<body>
+<p>Returning to Levi…</p>
+<a id="go">Open Levi →</a>
+<script>
+  // Fallback page: Google hands the auth code to this https URL. If Android
+  // App Links verification is live, the app opens BEFORE this page renders.
+  // Otherwise we bounce into the custom scheme (which always opens the app).
+  var target = "com.flowforge.levi://auth/callback" + window.location.search + window.location.hash;
+  document.getElementById("go").href = target;
+  setTimeout(function () { try { window.location.replace(target); } catch (e) {} }, 400);
+</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.flowforge.levi",
+      "sha256_cert_fingerprints": [
+        "da91cbf0cf5e752663c75c39c55d0a6484816071bbb0450032bdf7bde4a53386"
+      ]
+    }
+  }
+]
