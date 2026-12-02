@@ -60,14 +60,27 @@
     );
   }
 
-  async function createHighlight({ ref, text, color, tags }) {
+  async function createHighlight({ ref, text, color, tags, id }) {
     assertReady();
-    const id = uuid();
+    const hid = id || uuid();
     await db().execute(
       "INSERT INTO highlights (id, user_id, ref, text, color, tags, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      [id, uid(), ref || "", text || "", color || "gold", JSON.stringify(tags || []), now()]
+      [hid, uid(), ref || "", text || "", color || "gold", JSON.stringify(tags || []), now()]
     );
-    return { id, ref, text, color: color || "gold", tags: tags || [], createdAt: now() };
+    return { id: hid, ref, text, color: color || "gold", tags: tags || [], createdAt: now() };
+  }
+
+  async function updateHighlight(id, { color, tags }) {
+    assertReady();
+    await db().execute(
+      "UPDATE highlights SET color = ?, tags = ? WHERE id = ?",
+      [color || "gold", JSON.stringify(tags || []), id]
+    );
+  }
+
+  async function deleteHighlight(id) {
+    assertReady();
+    await db().execute("DELETE FROM highlights WHERE id = ?", [id]);
   }
 
   async function createFlashcard(f) {
@@ -84,5 +97,5 @@
              lexical: f.lexical || {}, extra: f.extra || {}, sourceRef: f.sourceRef || "", tags: f.tags || [] };
   }
 
-  window.RitualData = { listAll, createNotebook, updateNotebookNotes, createFlashcard, createHighlight, get ready() { return !!db() && !!uid(); } };
+  window.RitualData = { listAll, createNotebook, updateNotebookNotes, createFlashcard, createHighlight, updateHighlight, deleteHighlight, get ready() { return !!db() && !!uid(); } };
 })();

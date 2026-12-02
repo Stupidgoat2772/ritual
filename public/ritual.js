@@ -1787,6 +1787,7 @@
   function onReaderMouseDown(e) {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     const row = e.target.closest(".verse-row"); if (!row) return;
+    if (e.target.closest && e.target.closest(".verse-body mark[data-hl-id]")) return; // highlight click-to-edit, not enrichment
     if (e.ctrlKey || e.metaKey) { copyVerses(parseInt(row.dataset.verse), parseInt(row.dataset.verse)); return; }
     // No preventDefault: the browser runs native text selection so arbitrary
     // sub-verse ranges can be highlighted. Track the press for click-to-open.
@@ -1825,7 +1826,25 @@
   // WIP: highlighting is disabled. Flip to true to re-enable the floating
   // highlight bar + storage (single-click enrichment still works either way).
   const HIGHLIGHTS_ENABLED = true;
-  let hlRange = null;
+  let hlRange = null;      // pending NEW highlight (a DOM selection range)
+  let hlEditId = null;     // id of the highlight currently being edited
+
+  function cleanTags(tags) { return (tags || []).map((t) => String(t).trim()).filter(Boolean); }
+  function hlById(id) { return app.highlights.find((h) => h.id === id); }
+
+  function setMarkColor(id, color) {
+    document.querySelectorAll(`.verse-body mark[data-hl-id="${id}"]`).forEach((m) => {
+      m.classList.forEach((c) => { if (c.startsWith("hl-")) m.classList.remove(c); });
+      m.classList.add("hl-" + color);
+    });
+  }
+
+  function removeMark(id) {
+    document.querySelectorAll(`.verse-body mark[data-hl-id="${id}"]`).forEach((m) => {
+      const p = m.parentNode;
+      if (p) { p.replaceChild(document.createTextNode(m.textContent), m); p.normalize(); }
+    });
+  }
 
   function verseAnchorAt(node, offset) {
     const el = node.nodeType === 3 ? node.parentElement : node;
@@ -1860,17 +1879,15 @@
   function applyHighlight(range, color, tags) {
     const desc = describeSelection(range);
     if (!desc.text.trim()) return;
-    tags = (tags || []).map((t) => String(t).trim()).filter(Boolean);
+    tags = cleanTags(tags);
+    const id = (crypto.randomUUID ? crypto.randomUUID() : "hl-" + Date.now());
     const hl = {
-      id: "hl-" + Date.now(),
-      ref: desc.ref, targetRef: desc.ref, text: desc.text, color, tags,
+      id, ref: desc.ref, targetRef: desc.ref, text: desc.text, color, tags,
       start: desc.start, end: desc.end, createdAt: Date.now(),
     };
     app.highlights.push(hl);
     if (window.RitualData?.ready) {
-      window.RitualData.createHighlight({ ref: desc.ref, text: desc.text, color, tags })
-        .then((saved) => { if (saved?.id) hl.id = saved.id; })
-        .catch(() => {});
+      window.RitualData.createHighlight({ id, ref: desc.ref, text: desc.text, color, tags }).catch(() => {});
     }
     // Wrap the overlap inside each verse-body (handles cross-verse ranges).
     // Use absolute character offsets from the verse list's start so each
@@ -1898,6 +1915,7 @@
         const txt = body.textContent;
         const mark = doc.createElement("mark");
         mark.className = "hl-" + color;
+        mark.dataset.hlId = id;
         mark.textContent = txt.slice(localStart, localEnd);
         body.textContent = "";
         body.appendChild(doc.createTextNode(txt.slice(0, localStart)));
@@ -1906,18 +1924,33 @@
       });
     }
     window.getSelection()?.removeAllRanges?.();
+    hlRange = null;
+    hlEditId = id;
+    renderHighlightBarState();
     renderRecallHighlights();
     toast(tags.length ? `Highlight added · ${tags.join(", ")}` : "Highlight added");
   }
 
-  function showHighlightBar(range) {
-    if (!HIGHLIGHTS_ENABLED) return;
-    hlRange = range;
+  function renderHighlightBarState() {
     const bar = document.getElementById("highlight-bar");
     if (!bar) return;
-    bar.style.visibility = "hidden";
-    bar.classList.remove("hidden");
-    const rect = range.getBoundingClientRect();
+    const hl = hlEditId ? hlById(hlEditId) : null;
+    bar.querySelectorAll(".hl-swatch").forEach((s) => s.classList.toggle("active", !!hl && s.dataset.color === hl.color));
+    document.getElementById("hl-delete")?.classList.toggle("hidden", !hl);
+    const tagsInp = document.getElementById("hl-tags");
+    if (hl && tagsInp.dataset.editing !== hl.id) {
+      tagsInp.value = (hl.tags || []).join(", ");
+      tagsInp.dataset.editing = hl.id;
+    } else if (!hl && tagsInp.dataset.editing) {
+      tagsInp.value = "";
+      tagsInp.dataset.editing = "";
+    }
+  }
+
+  function positionBarNear(el) {
+    const bar = document.getElementById("highlight-bar");
+    if (!bar || !el) return;
+    const rect = el.getBoundingClientRect();
     const bw = bar.offsetWidth, bh = bar.offsetHeight;
     let left = rect.left + (rect.width - bw) / 2;
     left = Math.max(8, Math.min(left, window.innerWidth - bw - 8));
@@ -1925,12 +1958,43 @@
     if (top < 8) top = rect.bottom + 8;
     bar.style.left = left + "px";
     bar.style.top = top + "px";
+  }
+
+  function showHighlightBar(range) {
+    if (!HIGHLIGHTS_ENABLED) return;
+    hlRange = range;
+    hlEditId = null;
+    const bar = document.getElementById("highlight-bar");
+    if (!bar) return;
+    const tagsInp = document.getElementById("hl-tags");
+    if (tagsInp) { tagsInp.value = ""; tagsInp.dataset.editing = ""; }
+    bar.querySelectorAll(".hl-swatch").forEach((s) => s.classList.remove("active"));
+    document.getElementById("hl-delete")?.classList.add("hidden");
+    bar.style.visibility = "hidden";
+    bar.classList.remove("hidden");
+    positionBarNear(range);
+    bar.style.visibility = "";
+  }
+
+  function showHighlightEdit(hl) {
+    if (!HIGHLIGHTS_ENABLED) return;
+    hlRange = null;
+    hlEditId = hl.id;
+    const bar = document.getElementById("highlight-bar");
+    if (!bar) return;
+    bar.style.visibility = "hidden";
+    bar.classList.remove("hidden");
+    renderHighlightBarState();
+    positionBarNear(document.querySelector(`.verse-body mark[data-hl-id="${hl.id}"]`) || bar);
     bar.style.visibility = "";
   }
 
   function hideHighlightBar() {
     document.getElementById("highlight-bar")?.classList.add("hidden");
     hlRange = null;
+    hlEditId = null;
+    const tagsInp = document.getElementById("hl-tags");
+    if (tagsInp) tagsInp.dataset.editing = "";
   }
 
   function bindHighlightBar() {
@@ -1940,31 +2004,82 @@
       const inp = document.getElementById("hl-tags");
       return inp ? inp.value.split(",").map((t) => t.trim()).filter(Boolean) : [];
     }
+    // Color swatch: create (from a fresh selection) or recolor (while editing).
+    // Either way the bar STAYS open so the user can keep editing.
     bar.querySelectorAll(".hl-swatch").forEach((s) => s.addEventListener("click", () => {
-      if (!hlRange) return;
-      applyHighlight(hlRange, s.dataset.color, readTags());
-      const inp = document.getElementById("hl-tags"); if (inp) inp.value = "";
-      hideHighlightBar();
+      const color = s.dataset.color;
+      if (hlRange) {
+        applyHighlight(hlRange, color, readTags());
+      } else if (hlEditId) {
+        const hl = hlById(hlEditId);
+        if (hl) {
+          hl.color = color;
+          setMarkColor(hlEditId, color);
+          if (window.RitualData?.ready) window.RitualData.updateHighlight(hlEditId, { color, tags: hl.tags }).catch(() => {});
+          renderHighlightBarState();
+          renderRecallHighlights();
+        }
+      }
     }));
+    // Ask Levi: works on a fresh selection OR the currently edited highlight.
     document.getElementById("hl-ask")?.addEventListener("click", () => {
-      if (!hlRange) return;
-      const desc = describeSelection(hlRange);
-      askLeviStream({
-        endpoint: "/verse",
-        payload: { ref: desc.ref, text: desc.text, mode: app.leviMode },
-        title: desc.ref || "Highlighted passage",
-        sub: desc.text.slice(0, 110),
-      });
+      let ref = "", text = "";
+      if (hlRange) { const d = describeSelection(hlRange); ref = d.ref; text = d.text; }
+      else { const hl = hlEditId ? hlById(hlEditId) : null; if (hl) { ref = hl.ref; text = hl.text; } }
+      if (text) {
+        askLeviStream({
+          endpoint: "/verse",
+          payload: { ref, text, mode: app.leviMode },
+          title: ref || "Highlighted passage",
+          sub: text.slice(0, 110),
+        });
+      }
       hideHighlightBar();
     });
     document.getElementById("hl-copy")?.addEventListener("click", () => {
-      if (!hlRange) return;
-      const txt = hlRange.toString();
-      if (navigator.clipboard?.writeText) navigator.clipboard.writeText(txt).then(() => toast("Copied")).catch(() => fallbackCopy(txt));
-      else fallbackCopy(txt);
+      let txt = "";
+      if (hlRange) txt = hlRange.toString();
+      else { const hl = hlEditId ? hlById(hlEditId) : null; if (hl) txt = hl.text; }
+      if (txt) {
+        if (navigator.clipboard?.writeText) navigator.clipboard.writeText(txt).then(() => toast("Copied")).catch(() => fallbackCopy(txt));
+        else fallbackCopy(txt);
+      }
       hideHighlightBar();
     });
+    // Delete (edit mode only — the button is hidden while creating).
+    document.getElementById("hl-delete")?.addEventListener("click", () => {
+      if (!hlEditId) return;
+      removeMark(hlEditId);
+      app.highlights = app.highlights.filter((h) => h.id !== hlEditId);
+      if (window.RitualData?.ready) window.RitualData.deleteHighlight(hlEditId).catch(() => {});
+      renderRecallHighlights();
+      toast("Highlight removed");
+      hideHighlightBar();
+    });
+    // Tags persist on Enter / blur while editing.
+    const tagsInp = document.getElementById("hl-tags");
+    if (tagsInp) {
+      const saveTags = () => {
+        if (!hlEditId) return;
+        const hl = hlById(hlEditId);
+        if (!hl) return;
+        hl.tags = readTags();
+        if (window.RitualData?.ready) window.RitualData.updateHighlight(hlEditId, { color: hl.color, tags: hl.tags }).catch(() => {});
+        renderRecallHighlights();
+      };
+      tagsInp.addEventListener("keydown", (e) => { if (e.key === "Enter") { saveTags(); hideHighlightBar(); } });
+      tagsInp.addEventListener("blur", saveTags);
+    }
     document.getElementById("hl-dismiss")?.addEventListener("click", hideHighlightBar);
+    // Click an existing highlight mark to edit it.
+    const verseList = document.getElementById("verse-list");
+    if (verseList) verseList.addEventListener("click", (e) => {
+      const mark = e.target.closest ? e.target.closest(".verse-body mark[data-hl-id]") : null;
+      if (mark && mark.dataset.hlId) {
+        const hl = hlById(mark.dataset.hlId);
+        if (hl) { e.stopPropagation(); showHighlightEdit(hl); }
+      }
+    });
     document.addEventListener("pointerdown", (e) => {
       if (bar.classList.contains("hidden")) return;
       if (bar.contains(e.target)) return;
