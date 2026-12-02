@@ -2214,9 +2214,10 @@
       tagsInp.addEventListener("blur", saveTags);
     }
     document.getElementById("hl-dismiss")?.addEventListener("click", hideHighlightBar);
-    // Click an existing highlight mark to edit it.
-    const verseList = document.getElementById("verse-list");
-    if (verseList) verseList.addEventListener("click", (e) => {
+    // Click an existing highlight mark to edit it. Delegated on document
+    // because #verse-list is rebuilt on every chapter render (a listener on
+    // the old node would die with it).
+    document.addEventListener("click", (e) => {
       const mark = e.target.closest ? e.target.closest(".verse-body mark[data-hl-id]") : null;
       if (mark && mark.dataset.hlId) {
         const hl = hlById(mark.dataset.hlId);
