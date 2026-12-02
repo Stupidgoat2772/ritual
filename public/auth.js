@@ -58,8 +58,9 @@
       </div>`;
     document.body.appendChild(modal);
     document.getElementById("auth-close")?.addEventListener("click", close);
-    modal.addEventListener("click", (e) => { if (e.target === modal) close(); });
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+    // Only the × closes the card. Clicking the backdrop (or Esc) must NOT
+    // dismiss it — otherwise the email/password a user has typed is silently
+    // wiped when the form re-renders on the next open.
     refresh();
   }
 
@@ -93,6 +94,11 @@
       busy = true;
       try {
         if (isSignup) {
+          // Default mode is "Sign up", but if the account already exists
+          // (same email + password), don't error on a duplicate signup —
+          // just sign them straight in.
+          const si = await client.auth.signInWithPassword({ email, password });
+          if (!si.error) { session = si.data.session; notify(); refresh(); return; }
           const { data, error } = await client.auth.signUp({ email, password });
           if (error) throw error;
           if (data.session) { session = data.session; notify(); refresh(); }
@@ -276,7 +282,7 @@
     if (!client) { const b = document.getElementById("auth-body"); if (b) b.innerHTML = `<div class="auth-error">Supabase config missing — set the local anon key in supabase-config.js.</div>`; return; }
     refreshButton();
     if (session) renderUser();
-    else renderForm("signin");
+    else renderForm("signup");
   }
 
   function notify() {

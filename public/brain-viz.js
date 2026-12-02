@@ -37,7 +37,7 @@
       glow: 0.006,         // halo strength: essentially gone (density prep)
       core: 0.07,          // center strength: faint crisp dots
       twinkle: 0.04,       // 0..0.3 amplitude
-      fog: { front: 3.7, slope: 0.6, floor: 0.02 },
+      fog: { front: 3.7, slope: 0.0, floor: 1.0 },   // depth fog DISABLED: no dim-with-distance
     },
     // ── layout (view only — the encoded positions are never rewritten) ─────
     layout: {
@@ -63,7 +63,7 @@
       // verse-level relata: every single cross-reference — faint hairlines
       verse:   { alphaBase: 0.008, alphaCurve: 0.05, weightPower: 0.5 },
       pulseBase: 0.88, pulseAmp: 0.12,
-      fog: { front: 3.9, slope: 0.62, floor: 0.02 },
+      fog: { front: 3.9, slope: 0.0, floor: 1.0 },   // depth fog DISABLED: no dim-with-distance
     },
     // ── tone mapping ───────────────────────────────────────────────────────
     tone: { k: 0.45, gamma: 0.95 },  // Reinhard t = c/(c+k), then gamma
@@ -81,7 +81,7 @@
     perf: {
       dprCap: 1.75, liteFps: 22, liteAfterMs: 3500,
       dragScale: 0.75,           // render resolution while dragging
-      hideVerseWhileDrag: true,  // skip the 241k-line web during drags
+      hideVerseWhileDrag: false, // NEVER drop the verse web while dragging — nothing may vanish on grab
     },
   };
 
@@ -148,7 +148,7 @@
     "uniform float uFogFront;",
     "uniform float uBoost;",
     "void main(){",
-    "  float fog = clamp(uFogFront - vDepth * " + PP.fog.slope + ", " + PP.fog.floor + ", 1.0);",
+    "  float fog = 1.0;",   // depth fog disabled (operator decision)
     "  float tw = " + (1 - PP.twinkle).toFixed(3) + " + " + PP.twinkle.toFixed(3) + " * sin(uTime * (0.5 + vPhase * 1.2) + vPhase * 6.28318);",
     "  vec2 q = gl_PointCoord - 0.5;",
     "  float d = length(q) * 2.0;",
@@ -183,7 +183,7 @@
     "uniform float uTime;",
     "uniform float uFogFront;",
     "void main(){",
-    "  float fog = clamp(uFogFront - vDepth * " + PE.fog.slope + ", " + PE.fog.floor + ", 1.0);",
+    "  float fog = 1.0;",   // depth fog disabled (operator decision)
     "  float pulse = " + PE.pulseBase.toFixed(3) + " + " + PE.pulseAmp.toFixed(3) + " * sin(uTime * (0.4 + vPhase * 0.9) + vPhase * 6.28318);",
     "  gl_FragColor = vec4(uCol, vAlpha * pulse * fog);",
     "}"
