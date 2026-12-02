@@ -49,7 +49,7 @@
     // ── live relata pulses (Levi's tool pulls light up the synapses) ────────
     events: {
       enabled: true,
-      url: "https://relay.45-76-62-73.sslip.io", // SSE /events on the relay
+      url: "https://relay.ritual-levi.com", // SSE /events on the relay
       ttlMs: 1500,      // pulse lifetime — short, so cascades read as a chain of bursts
       // semantic (vector-space) hits glow warm against the cold field
       semanticColor: [1.0, 0.86, 0.55], // gold: semantic search hits

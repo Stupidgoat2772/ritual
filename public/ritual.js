@@ -27,7 +27,7 @@
   let API_BASE = (forceProducer || (isLocalHost && !forceClient)) ? "" : (apiBaseCandidates[0] || "");
   // Generation relay — streams chat/study with no serverless 300s wall.
   // Override via window.RITUAL_RELAY_BASE (set in index.html) if it moves.
-  const RELAY_BASE = String(window.RITUAL_RELAY_BASE || "https://relay.45-76-62-73.sslip.io").trim().replace(/\/+$/, "");
+  const RELAY_BASE = String(window.RITUAL_RELAY_BASE || "https://relay.ritual-levi.com").trim().replace(/\/+$/, "");
   const DAILY_QUERY_LIMIT = 6;
   const FIXED_VISUAL = { id: "levi", name: "Levi", tendrils: 3, particles: 6, warmth: 0.15, shimmer: 0, streak: 0 };
 
@@ -2326,14 +2326,17 @@
   function startBgProducer() {
     if (app.bgProducerStarted) return; app.bgProducerStarted = true;
     const ambient = document.getElementById("ambient-canvas"), viz = document.getElementById("viz-canvas"); if (!ambient) return;
-    const comp = document.createElement("canvas"), ctx = comp.getContext("2d"); let pushing = false;
+    const comp = document.createElement("canvas"), ctx = comp.getContext("2d"); let pushing = false, bgFails = 0;
     setInterval(() => {
-      if (pushing || !ambient.width || !ambient.height) return;
+      if (pushing || bgFails > 8 || !ambient.width || !ambient.height) return;
       const scale = Math.min(1, 960 / ambient.width, 540 / ambient.height);
       comp.width = Math.max(1, Math.floor(ambient.width * scale)); comp.height = Math.max(1, Math.floor(ambient.height * scale));
       ctx.drawImage(ambient, 0, 0, comp.width, comp.height);
       if (viz?.width > 0 && viz?.height > 0 && app.viz) { ctx.globalCompositeOperation = "screen"; ctx.globalAlpha = 0.35; ctx.drawImage(viz, 0, 0, comp.width, comp.height); ctx.globalCompositeOperation = "source-over"; ctx.globalAlpha = 1.0; }
-      pushing = true; comp.toBlob((blob) => { if (blob) fetch("/api/bg/push", { method: "POST", body: blob }).catch(() => {}); pushing = false; }, "image/jpeg", 0.65);
+      pushing = true; comp.toBlob((blob) => {
+        if (blob) fetch("/api/bg/push", { method: "POST", body: blob }).then(r => { if (!r.ok) bgFails++; }).catch(() => bgFails++);
+        pushing = false;
+      }, "image/jpeg", 0.65);
     }, 150);
   }
 
