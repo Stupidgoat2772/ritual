@@ -27,7 +27,7 @@
   let API_BASE = (forceProducer || (isLocalHost && !forceClient)) ? "" : (apiBaseCandidates[0] || "");
   // Generation relay — streams chat/study with no serverless 300s wall.
   // Override via window.RITUAL_RELAY_BASE (set in index.html) if it moves.
-  const RELAY_BASE = String(window.RITUAL_RELAY_BASE || "https://relay.45-76-62-73.sslip.io").trim().replace(/\/+$/, "");
+  const RELAY_BASE = String(window.RITUAL_RELAY_BASE || "https://relay.ritual-levi.com").trim().replace(/\/+$/, "");
   const DAILY_QUERY_LIMIT = 6;
   const FIXED_VISUAL = { id: "levi", name: "Levi", tendrils: 3, particles: 6, warmth: 0.15, shimmer: 0, streak: 0 };
 
@@ -2343,8 +2343,22 @@
     const img = document.createElement("img"); img.id = "bg-stream"; img.alt = ""; document.body.insertBefore(img, document.body.firstChild);
     img.src = apiUrl(`/api/bg/stream?ts=${Date.now()}`);
     let polling = false, fallbackTimer = null;
+    let fails = 0;
     function startFallback() { if (fallbackTimer) return; fallbackTimer = setInterval(poll, 250); poll(); }
-    async function poll() { if (polling) return; polling = true; try { const r = await apiFetch(`/api/bg/frame?ts=${Date.now()}`, { cache: "no-store" }); if (r.ok && r.status === 200) { const b = await r.blob(), u = URL.createObjectURL(b), prev = img.src; img.src = u; if (prev?.startsWith("blob:")) URL.revokeObjectURL(prev); } } catch {} polling = false; }
+    async function poll() {
+      if (polling) return; polling = true;
+      try {
+        const r = await apiFetch(`/api/bg/frame?ts=${Date.now()}`, { cache: "no-store" });
+        if (r.ok && r.status === 200) {
+          fails = 0;
+          const b = await r.blob(), u = URL.createObjectURL(b), prev = img.src;
+          img.src = u;
+          if (prev?.startsWith("blob:")) URL.revokeObjectURL(prev);
+        } else fails++;
+      } catch { fails++; }
+      polling = false;
+      if (fails > 24 && fallbackTimer) { clearInterval(fallbackTimer); fallbackTimer = null; }
+    }
     img.onerror = startFallback; setTimeout(() => { if (!img.complete || !img.naturalWidth) startFallback(); }, 2500);
     requestAnimationFrame(function loop() { tickGyro(); img.style.transform = `translate3d(${app.gyro.x * 18}px, ${app.gyro.y * 12}px, 0) scale(1.06)`; requestAnimationFrame(loop); });
   }
