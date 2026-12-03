@@ -1595,6 +1595,7 @@
       const doc = el.querySelector(".nb-panel-note");
       if (doc) {
         doc.innerHTML = notebookBody(nb).trim() ? mdToHtml(notebookBody(nb)) : '<p class="nb-preview-empty">Empty note.</p>';
+        hydrateWordEmbeds(doc);
         (app.highlights || []).filter((h) => h.ref === notebookRef(nb) && (h.text || "").trim()).forEach((h) => {
           wrapTextInRoot(doc, h.text.trim(), h.color || "gold", h.id);
         });
@@ -1796,11 +1797,16 @@
   // ── Markdown rendering (live, safe) ─────────────────────────
   function inlineMarkdown(text) {
     let s = esc(text);
+    // [[H7225]] / [[G3056]] lexical embeds (hydrated live).
+    s = s.replace(/\[\[([HG]\d{1,4}[a-z]?)\]\]/g, (m, sn) =>
+      `<span class="nb-word" data-word="${sn.toUpperCase()}" role="button" tabindex="0">${sn.toUpperCase()}</span>`);
     // [[nb:Title]] links to another notebook (cross-document navigation).
     s = s.replace(/\[\[nb:([^\]]{1,120})\]\]/gi, (m, title) =>
       `<span class="nb-notebook-link" data-nb-title="${title.trim()}">${title.trim()}</span>`);
-    // [[John 1:1]] embeds — verse quote resolved from the KJV already loaded.
+    // [[John 1:1]] embeds — only real references become embeds.
     s = s.replace(/\[\[([^\]]{3,80})\]\]/g, (m, ref) => {
+      const p = parseRef(ref);
+      if (!p?.book) return m;
       const txt = verseTextForRef(ref);
       return `<span class="nb-embed" data-nb-ref="${esc(ref.trim())}"><span class="nb-embed-ref">${esc(ref.trim())}</span>${txt ? `<span class="nb-embed-text">${esc(txt)}</span>` : ""}</span>`;
     });
@@ -1897,11 +1903,39 @@
     return html || '<p class="nb-preview-empty">Nothing written yet. Switch to Write and start.</p>';
   }
 
+  const WORD_EMBED_CACHE = new Map();
+  async function hydrateWordEmbeds(root) {
+    if (!root) return;
+    root.querySelectorAll(".nb-word[data-word]").forEach(async (el) => {
+      if (el.dataset.loaded) return;
+      el.dataset.loaded = "1";
+      const sn = el.dataset.word;
+      let data = WORD_EMBED_CACHE.get(sn);
+      if (data === undefined) {
+        data = null;
+        try {
+          const res = await apiFetch(`/api/related?strongs=${encodeURIComponent(sn)}`);
+          if (res.ok) { const d = await res.json(); data = (d.related || [])[0] || null; }
+        } catch {}
+        WORD_EMBED_CACHE.set(sn, data);
+      }
+      if (!data) { el.classList.add("missing"); return; }
+      el.dataset.strongs = sn;
+      if (data.def) el.dataset.meaning = String(data.def).replace(/<[^>]+>/g, "").slice(0, 600);
+      if (data.kjv) el.dataset.kjv = data.kjv;
+      el.innerHTML = `<span class="nb-word-lemma">${esc(data.lemma || sn)}</span>` +
+        (data.xlit ? `<span class="nb-word-xlit">${esc(data.xlit)}</span>` : "") +
+        (data.kjv ? `<span class="nb-word-gloss">${esc(data.kjv)}</span>` : "");
+      el.title = `${sn}${data.def ? " — " + String(data.def).replace(/<[^>]+>/g, "").slice(0, 220) : ""}`;
+    });
+  }
+
   function renderNotebookPreview() {
     const nb = activeNotebook();
     const el = document.getElementById("nb-doc-preview");
     if (!el || !nb) return;
     el.innerHTML = mdToHtml(notebookBody(nb) || document.getElementById("nb-doc-editor")?.value || "");
+    hydrateWordEmbeds(el);
     // Note highlights live in this document — wrap their text in the DOM so
     // matches survive linkified references and inline markup.
     const ref = notebookRef(nb);
@@ -2276,6 +2310,15 @@
       </div>`;
     }).join("");
   }
+
+  // Lexical embeds open the shared word tooltip.
+  document.addEventListener("click", (e) => {
+    const w = e.target.closest(".nb-word[data-word]");
+    if (!w || !w.dataset.loaded || w.classList.contains("missing")) return;
+    e.stopPropagation();
+    hideTooltip();
+    showTooltip(w);
+  });
 
   // References inside generated content (studies/chat) route like a center doc.
   document.addEventListener("click", (e) => {
@@ -4223,6 +4266,7 @@
     studies.active = meta; studies.notes = null; studies.notesDirty = false;
     title.textContent = meta.title || meta.id;
     content.innerHTML = renderMarkdown(md);
+    hydrateWordEmbeds(content);
     content.scrollTop = 0;
     applyStudyHighlights(meta);
     focus.setFocus("study", meta);
@@ -4287,7 +4331,11 @@
     const refRe = new RegExp(`\\b(${names.join("|")})\\s+(\\d{1,3}):(\\d{1,3})(?:-(\\d{1,3}))?\\b`, "gi");
     return html.split(/(<[^>]+>)/g).map((seg) => {
       if (seg.startsWith("<")) return seg;
-      let out = seg.replace(/\[\[([^\]]{3,80})\]\]/g, (m, ref) => {
+      let out = seg.replace(/\[\[([HG]\d{1,4}[a-z]?)\]\]/g, (m, sn) =>
+        `<span class="nb-word" data-word="${sn.toUpperCase()}" role="button" tabindex="0">${sn.toUpperCase()}</span>`);
+      out = out.replace(/\[\[([^\]]{3,80})\]\]/g, (m, ref) => {
+        const p = parseRef(ref);
+        if (!p?.book) return m;
         const txt = verseTextForRef(ref);
         return `<span class="nb-embed md-embed" data-md-ref="${esc(ref.trim())}"><span class="nb-embed-ref">${esc(ref.trim())}</span>${txt ? `<span class="nb-embed-text">${esc(txt)}</span>` : ""}</span>`;
       });

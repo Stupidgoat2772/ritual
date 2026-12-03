@@ -9,21 +9,36 @@ _(nothing open)_
 _(nothing open)_
 
 #want - everything below this is a want
-- Word embeds in notes/studies (`[[H7225]]` → lexical popover).
 - Note-level tag editor (tags are inline `#tag` today).
-- Multi-note Levi retrieval (explicit ask, private-aware).
+- Levi retrieval across multiple notes (explicit ask only, private-aware) and preserving embedded references structurally in the prompt.
+- Highlight embeds (`[[highlight:…]]`) — not implemented; verses, words, notes, notebooks are.
 
 #questions
 _(nothing open)_
 
 #focus
-Notes. Everything is an .md file; keep finishing the handoff.
+Notes. Everything is an .md file.
+
+## Handoff checklist — verified in the browser
+- [x] Continuous markdown notes: write/read, autosave, copy MD, word/char counts
+- [x] Notes in **both** side panels: search, new, list, read **and write** (autosaves to account), Open-in-center
+- [x] Notes picker: searchable, scrollable column under the search bar; narrows as you type
+- [x] Search across notes: string + `#tags`; highlights hidden unless `#highlight` / `#gold|#blue|#violet|#green|#red` / the search-bar chips
+- [x] Clickable scripture refs; routing center→left panel, side→center
+- [x] Verse embeds `[[John 1:1]]` and word embeds `[[H7225]]` (live lexical chip, click for definition)
+- [x] Note links `[[nb:Title]]`; right-click actions (embed / open ref / ask Levi / send to Recall / highlight / copy)
+- [x] Studies: live refs + `[[ref]]` embeds, and text highlights on studies (persist, searchable under `#highlight`, feed Recall)
+- [x] Highlights are notes: note field on the bar, opens on mark click
+- [x] Privacy: explicit-only Levi; private notes refuse; nothing auto-sent
+- [ ] Note-level tag editor
+- [ ] Multi-note Levi retrieval with exclusions
+- [ ] Highlight embeds; structured (not text) embed refs in Levi prompts
 
 #closed
-- 2026-12-03 — `[annoy]` side panels are fully editable: every panel note has Read/Write; writing autosaves to the account and syncs the center copy when it isn't being typed in.
-- 2026-12-03 — `[want]` legit Notes picker: the header picker opens a searchable, scrollable column of every note (title + snippet), narrows as you type, and has New note.
-- 2026-12-03 — `[want]` search across notes: plain text/tag search plus highlight search. Highlights stay out of results until you ask for them — `#highlight`, `#gold/#blue/#violet/#green/#red`, or the new buttons on the search bar (Highlight chip + color dots). Highlight results show ref, text, and note; clicking opens the note, study, or passage.
-- 2026-12-03 — `[want]` studies: references in generated study content are live and route center→left panel; `[[John 1:1]]` embeds render the verse; text selections in a study become highlights anchored to the study (they re-render as marks, show in search under #highlight, and feed Recall).
-- 2026-12-03 — `[want]` markdown: nested lists (indent depth), task lists, strikethrough, inline code, blockquotes, ordered lists, rules, tables (studies) all render correctly; tags and refs stay live.
-- 2026-12-03 — reference routing verified both ways; notes picker/list selection; note links within their panel.
-- 2026-12-03 — center interlinear highlight selected natively (chips are divs, not buttons); highlights-as-notes note field; Recall end-to-end with SRS + 777; Hebrew direction master config.
+- 2026-12-03 — Word embeds: `[[H7225]]` hydrates from Levi into a lemma/translit/gloss chip; click opens the shared word tooltip. Also fixed a false-positive: arbitrary `[[...]]` no longer becomes an empty verse embed — only real references do. Same decoration applies to studies and chat.
+- 2026-12-03 — Side panels editable: Read/Write per panel, autosave, center sync when idle.
+- 2026-12-03 — Search: notes + `#tag`, highlights only on request (`#highlight`, colors, or chips/dots on the bar); highlight results open their note/study/passage.
+- 2026-12-03 — Studies highlightable; refs live; study highlights re-render.
+- 2026-12-03 — Markdown: nested/task lists, strikethrough, code, quotes, rules, tables.
+- 2026-12-03 — Center interlinear selection fixed (chips are divs).
+- 2026-12-03 — Recall end-to-end (SRS + 777), highlights-as-notes, Hebrew direction config.

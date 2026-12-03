@@ -4822,3 +4822,12 @@ html[data-hebdir="rtl"] .ilb-wd-surface { direction: rtl; unicode-bidi: isolate;
 li[style*="--md-depth"] { padding-left: calc(var(--md-depth, 0) * 18px); }
 .md-task { margin-right: 6px; color: rgba(216, 178, 80, 0.8); }
 .nb-doc-preview del, .nb-panel-note del { color: rgba(170, 185, 210, 0.55); }
+.nb-word {
+  display: inline-flex; align-items: baseline; gap: 4px; padding: 0 5px;
+  border-bottom: 1px dotted rgba(140, 180, 255, 0.5); cursor: pointer; color: rgba(200, 218, 245, 0.95);
+}
+.nb-word:hover { background: rgba(80, 140, 255, 0.1); }
+.nb-word.missing { opacity: 0.6; cursor: default; }
+.nb-word-lemma { color: rgba(228, 214, 160, 0.95); }
+.nb-word-xlit { font-size: 0.82em; font-style: italic; color: rgba(150, 170, 205, 0.65); }
+.nb-word-gloss { font-size: 0.86em; color: rgba(190, 205, 230, 0.75); }
