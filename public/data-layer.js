@@ -121,5 +121,19 @@
              lexical: f.lexical || {}, extra: f.extra || {}, sourceRef: f.sourceRef || "", tags: f.tags || [] };
   }
 
-  window.RitualData = { listAll, createNotebook, updateNotebookNotes, createFlashcard, createHighlight, updateHighlight, deleteHighlight, createDeck, updateDeck, deleteDeck, get ready() { return !!db() && !!uid(); } };
+  async function updateFlashcard(id, fields) {
+    assertReady();
+    const sets = [], args = [];
+    if (fields.front !== undefined) { sets.push("front = ?"); args.push(fields.front || ""); }
+    if (fields.back !== undefined) { sets.push("back = ?"); args.push(fields.back || ""); }
+    if (fields.lexical !== undefined) { sets.push("lexical = ?"); args.push(JSON.stringify(fields.lexical || {})); }
+    if (fields.extra !== undefined) { sets.push("extra = ?"); args.push(JSON.stringify(fields.extra || {})); }
+    if (fields.sourceRef !== undefined) { sets.push("source_ref = ?"); args.push(fields.sourceRef || ""); }
+    if (fields.tags !== undefined) { sets.push("tags = ?"); args.push(JSON.stringify(fields.tags || [])); }
+    if (!sets.length) return;
+    sets.push("updated_at = ?"); args.push(now()); args.push(id);
+    await db().execute(`UPDATE flashcards SET ${sets.join(", ")} WHERE id = ?`, args);
+  }
+
+  window.RitualData = { listAll, createNotebook, updateNotebookNotes, createFlashcard, updateFlashcard, createHighlight, updateHighlight, deleteHighlight, createDeck, updateDeck, deleteDeck, get ready() { return !!db() && !!uid(); } };
 })();

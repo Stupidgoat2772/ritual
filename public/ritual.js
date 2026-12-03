@@ -59,7 +59,28 @@
     activeNotebook: null, activeEntryIdx: -1, entryDirty: false,
     // Focus state
     focus: { type: "scripture", data: null },
+    // Recall add-search filters (transient UI state)
+    recallSearch: { highlights: "", flashcards: "" },
   };
+
+  // ── MASTER CONFIG ───────────────────────────────────────────
+  // One registry for user-facing display options. Add keys here, persist in
+  // localStorage, and expose window.RitualConfig for other modules.
+  const CONFIG_LS_KEY = "ritual.config";
+  const CONFIG_DEFAULTS = { hebrewDirection: "ltr" };
+  let RITUAL_CONFIG = { ...CONFIG_DEFAULTS };
+  try { RITUAL_CONFIG = { ...CONFIG_DEFAULTS, ...JSON.parse(localStorage.getItem(CONFIG_LS_KEY) || "{}") }; } catch {}
+  function applyConfig() {
+    document.documentElement.dataset.hebdir = RITUAL_CONFIG.hebrewDirection === "rtl" ? "rtl" : "ltr";
+  }
+  function setConfig(key, value) {
+    RITUAL_CONFIG[key] = value;
+    try { localStorage.setItem(CONFIG_LS_KEY, JSON.stringify(RITUAL_CONFIG)); } catch {}
+    applyConfig();
+  }
+  applyConfig();
+  window.RITUAL_CONFIG = RITUAL_CONFIG;
+  window.RitualConfig = { get: (k) => RITUAL_CONFIG[k], set: setConfig, all: () => ({ ...RITUAL_CONFIG }) };
 
   // ── FOCUS MANAGER ─────────────────────────────────────────
   const focus = {
@@ -195,11 +216,12 @@
       const kjv = verses[vn] || "";
       const lv = byVerse[vn];
       const words = lv?.words || [];
-      const dir = lv?.lang === "grc" ? "ltr" : "rtl";
-      h += `<div class="ilb-verse">`;
+      h += `<div class="ilb-verse" data-verse="${esc(String(vn))}">`;
       h += `<div class="ilb-meta"><span class="ilb-vnum">${esc(String(vn))}</span><span class="ilb-kjv" dir="ltr">${esc(kjv)}</span><button type="button" class="ilb-ask" data-ask-verse="${vn}">Ask Levi</button></div>`;
       if (words.length) {
-        h += `<div class="ilb-words" dir="${dir}">`;
+        // Flow direction comes from the master config (CSS), not the language:
+        // English readers default to left-to-right in both panes.
+        h += `<div class="ilb-words">`;
         words.forEach((w, wi) => {
           const sn = w.strongs || "", gl = w.gloss || "", xl = w.translit || "", sf = w.surface || "";
           h += `<button type="button" class="ilb-word" data-verse="${vn}" data-word="${wi}" title="${esc(gl || sn)}">` +
@@ -220,6 +242,7 @@
     list.querySelectorAll("[data-ask-verse]").forEach((b) => {
       b.addEventListener("click", () => askIlbVerse(b.dataset.askVerse));
     });
+    applyIlbHighlights();
   }
 
   function toggleInterlinearWord(btn, byVerse) {
@@ -239,7 +262,7 @@
       (xl ? `<span class="ilb-wd-translit">${esc(xl)}</span>` : "") +
       (sn ? `<span class="ilb-wd-strongs">${esc(sn)}</span>` : "") + `</div>`;
     if (gl) html += `<div class="ilb-wd-gloss">${esc(gl)}</div>`;
-    if (dft) html += `<div class="ilb-wd-def">${esc(cleanDef(dft))}</div>`;
+    if (dft) html += `<div class="ilb-wd-def lex-outline">${lexiconHtml(cleanDef(dft))}</div>`;
     if (dom) html += `<div class="ilb-wd-domains">${esc(dom)}</div>`;
     html += `<div class="ilb-wd-actions"><button type="button" class="ilb-wd-ask" data-ask-word-verse="${vn}" data-ask-word="${wi}">Ask Levi about this word</button></div>`;
     detail.innerHTML = html;
@@ -751,6 +774,13 @@
     bindLeviChat();
     bindEnrichToggle();
     bindHighlightBar();
+    // Selection tracking must exist before the reader chapter is opened:
+    // interlinear highlighting works even when the reader never renders.
+    if (!readerDocEventsBound) {
+      document.addEventListener("pointermove", onReaderMouseMove);
+      document.addEventListener("pointerup", onReaderMouseUp);
+      readerDocEventsBound = true;
+    }
     bindCenterTabs();
     bindInterlinear();
     bindStudiesGraph();
@@ -760,6 +790,7 @@
     bindRecallSubtabs();
     bindRecallCardForm();
     bindRecall();
+    bindSettings();
     checkStatus();
     loadStudies();
     loadStudyStores();
@@ -1531,15 +1562,21 @@
     const lx = typeof c.lexical === "object" && c.lexical ? c.lexical : null;
     if (lx && (lx.glosses || lx.meaning || lx.kjv || lx.domains || lx.sourceRef)) {
       const out = [];
-      if (lx.glosses) out.push({ label: "meaning", text: lx.glosses });
-      else if (lx.meaning) out.push({ label: "meaning", text: lx.meaning });
-      if (lx.kjv) out.push({ label: "KJV", text: lx.kjv });
-      if (lx.domains) out.push({ label: "domains", text: lx.domains });
-      if (lx.sourceRef) out.push({ label: "at", text: lx.sourceRef });
+      if (lx.glosses) out.push({ label: "meaning", html: lexiconHtml(lx.glosses) });
+      else if (lx.meaning) out.push({ label: "meaning", html: lexiconHtml(lx.meaning) });
+      if (lx.kjv) out.push({ label: "KJV", html: esc(lx.kjv) });
+      if (lx.domains) out.push({ label: "domains", html: esc(lx.domains) });
+      if (lx.sourceRef) out.push({ label: "at", html: esc(lx.sourceRef) });
       return out;
     }
     // Legacy joined string → parse live into lines (no DB migration).
-    return String(c.back || "").split(/\s+-\s+/).map((t) => t.trim()).filter(Boolean).map((t) => ({ label: "", text: t }));
+    return String(c.back || "").split(/\s+-\s+/).map((t) => t.trim()).filter(Boolean)
+      .map((t) => ({ label: "", html: lexiconHtml(t) }));
+  }
+
+  function wordCardBodyHtml(c) {
+    return wordCardLines(c).map((l) =>
+      `<div class="recall-word-line">${l.label ? `<span class="recall-word-label">${esc(l.label)}</span>` : ""}${l.html || ""}</div>`).join("");
   }
 
   function renderRecallWords() {
@@ -1549,12 +1586,10 @@
     if (!words.length) { el.innerHTML = '<div class="levi-empty">No saved word cards yet.</div>'; return; }
     el.innerHTML = words.map((c) => {
       const strongs = (typeof c.lexical === "object" && c.lexical) ? c.lexical.strongs : "";
-      const lines = wordCardLines(c).map((l) =>
-        `<div class="recall-word-line">${l.label ? `<span class="recall-word-label">${esc(l.label)}</span>` : ""}${esc(l.text)}</div>`).join("");
       return `<div class="recall-card">
         <div class="recall-card-kicker">${esc(strongs || c.sourceRef || "")}</div>
         <div class="recall-card-title">${esc(c.front || "")}</div>
-        <div class="recall-card-body recall-word-body">${lines}</div>
+        <div class="recall-card-body recall-word-body">${wordCardBodyHtml(c)}</div>
       </div>`;
     }).join("");
   }
@@ -1597,15 +1632,19 @@
       }
     }
     const html = decks.length
-      ? decks.map((d) => `<div class="recall-deck" data-deck-id="${esc(d.id)}">
+      ? decks.map((d) => {
+          const srs = (d.config && d.config.srs) || {};
+          const due = (d.cards || []).filter((c) => { const st = srs[`${c.type}:${c.ref}`]; return !st || !st.due || st.due <= Date.now(); }).length;
+          return `<div class="recall-deck" data-deck-id="${esc(d.id)}">
           <div class="recall-deck-title">${esc(d.title)}</div>
-          <div class="recall-deck-meta">${(d.cards || []).length} cards</div>
+          <div class="recall-deck-meta">${(d.cards || []).length} cards${due ? ` · ${due} due` : ""}</div>
           <div class="recall-deck-actions">
             <button class="recall-btn" data-deck-edit="${esc(d.id)}" type="button">Edit</button>
             <button class="recall-btn" data-deck-recall="${esc(d.id)}" type="button">Recall</button>
             <button class="recall-btn danger" data-deck-delete="${esc(d.id)}" type="button">Delete</button>
           </div>
-        </div>`).join("")
+        </div>`;
+        }).join("")
       : '<div class="levi-empty">No decks yet — create one and add cards.</div>';
     ["recall-decks", "panel-recall-decks", "rpanel-recall-decks"].forEach((id) => {
       const el = document.getElementById(id);
@@ -1644,17 +1683,36 @@
     }));
   }
 
+  function addSearchMatches(q, ...fields) {
+    q = String(q || "").trim().toLowerCase().replace(/^#/, "");
+    if (!q) return true;
+    return fields.join(" ").toLowerCase().includes(q);
+  }
+
+  function availableHighlights(deck) {
+    const inDeck = new Set((deck.cards || []).filter((c) => c.type === "highlight").map((c) => c.ref));
+    const q = app.recallSearch.highlights;
+    return app.highlights.filter((h) => !inDeck.has(h.id) &&
+      addSearchMatches(q, h.ref || "", h.text || "", (h.tags || []).join(" ")));
+  }
+
+  function availableFlashcards(deck) {
+    const inDeck = new Set((deck.cards || []).filter((c) => c.type === "flashcard").map((c) => c.ref));
+    const q = app.recallSearch.flashcards;
+    return app.flashcards.filter((f) => !inDeck.has(f.id) &&
+      addSearchMatches(q, f.kind || "", f.front || "", f.back || "", f.sourceRef || ""));
+  }
+
   function renderAddHighlights(deck) {
     const el = document.getElementById("recall-add-highlights");
     if (!el) return;
-    const inDeck = new Set((deck.cards || []).filter((c) => c.type === "highlight").map((c) => c.ref));
-    const avail = app.highlights.filter((h) => !inDeck.has(h.id));
+    const avail = availableHighlights(deck);
     el.innerHTML = avail.length
       ? avail.map((h) => `<div class="recall-add-row">
-          <span class="recall-add-label">${esc(h.ref || "")} · ${esc((h.text || "").slice(0, 50))}</span>
+          <span class="recall-add-label">${esc(h.ref || "")} · ${esc((h.text || "").slice(0, 50))}${(h.tags || []).length ? ` · #${esc(h.tags.join(" #"))}` : ""}</span>
           <button class="recall-btn" data-add-highlight="${esc(h.id)}" type="button">Add</button>
         </div>`).join("")
-      : '<div class="levi-empty">No highlights to add.</div>';
+      : '<div class="levi-empty">No highlights match.</div>';
     el.querySelectorAll("[data-add-highlight]").forEach((b) => b.addEventListener("click", () => {
       deck.cards.push({ type: "highlight", ref: b.dataset.addHighlight });
       saveDeck(deck); renderDeckCards(deck); renderAddHighlights(deck);
@@ -1664,14 +1722,13 @@
   function renderAddFlashcards(deck) {
     const el = document.getElementById("recall-add-flashcards");
     if (!el) return;
-    const inDeck = new Set((deck.cards || []).filter((c) => c.type === "flashcard").map((c) => c.ref));
-    const avail = app.flashcards.filter((f) => !inDeck.has(f.id));
+    const avail = availableFlashcards(deck);
     el.innerHTML = avail.length
       ? avail.map((f) => `<div class="recall-add-row">
           <span class="recall-add-label">${esc(f.kind || "card")} · ${esc(f.front || f.back || "")}</span>
           <button class="recall-btn" data-add-flashcard="${esc(f.id)}" type="button">Add</button>
         </div>`).join("")
-      : '<div class="levi-empty">No flashcards to add.</div>';
+      : '<div class="levi-empty">No flashcards match.</div>';
     el.querySelectorAll("[data-add-flashcard]").forEach((b) => b.addEventListener("click", () => {
       deck.cards.push({ type: "flashcard", ref: b.dataset.addFlashcard });
       saveDeck(deck); renderDeckCards(deck); renderAddFlashcards(deck);
@@ -1682,26 +1739,75 @@
     const el = document.getElementById("recall-editor");
     if (!el) return;
     el.classList.remove("hidden");
+    const cfg = deckSrsConfig(deck);
     el.innerHTML = `
       <div class="recall-editor-head">
         <input id="recall-deck-title" class="recall-input" type="text" value="${esc(deck.title)}" placeholder="Deck title" spellcheck="false">
         <button id="recall-deck-save" class="recall-btn primary" type="button">Save</button>
         <button id="recall-deck-close" class="recall-btn" type="button">Done</button>
       </div>
+      <div class="recall-editor-srs">
+        <span class="recall-srs-label">SRS</span>
+        <label>New/day <input data-srs="newPerDay" type="number" min="1" max="999" value="${cfg.newPerDay}"></label>
+        <label>Ease <input data-srs="ease" type="number" min="1.3" max="4" step="0.05" value="${cfg.ease}"></label>
+        <label>Max days <input data-srs="maxInterval" type="number" min="1" max="3650" value="${cfg.maxInterval}"></label>
+      </div>
       <div class="recall-editor-cards" id="recall-editor-cards"></div>
       <div class="recall-editor-add">
         <div class="recall-add-section">
-          <div class="recall-add-title">Add highlights</div>
+          <div class="recall-add-title"><span>Add highlights</span><button class="recall-btn" data-add-all-highlights type="button">Add all</button></div>
+          <input class="recall-search" data-add-search="highlights" type="text" placeholder="Search text or #tag…" value="${esc(app.recallSearch.highlights)}" autocomplete="off" spellcheck="false">
           <div id="recall-add-highlights" class="recall-add-list"></div>
         </div>
         <div class="recall-add-section">
-          <div class="recall-add-title">Add flashcards</div>
+          <div class="recall-add-title"><span>Add flashcards</span><button class="recall-btn" data-add-all-flashcards type="button">Add all</button></div>
+          <input class="recall-search" data-add-search="flashcards" type="text" placeholder="Search cards…" value="${esc(app.recallSearch.flashcards)}" autocomplete="off" spellcheck="false">
           <div id="recall-add-flashcards" class="recall-add-list"></div>
+        </div>
+        <div class="recall-add-section recall-add-wide">
+          <div class="recall-add-title"><span>Add verse</span><span class="recall-coming">Notes — coming soon</span></div>
+          <input id="recall-add-verse-input" class="recall-search" type="text" placeholder="Type a reference and press Enter (e.g. John 1:1)" autocomplete="off" spellcheck="false">
         </div>
       </div>`;
     document.getElementById("recall-deck-title").addEventListener("input", (e) => { deck.title = e.target.value; });
     document.getElementById("recall-deck-save").addEventListener("click", () => { saveDeck(deck); toast("Deck saved"); });
     document.getElementById("recall-deck-close").addEventListener("click", () => { el.classList.add("hidden"); });
+    el.querySelectorAll("[data-srs]").forEach((inp) => inp.addEventListener("change", () => {
+      deck.config = deck.config || {};
+      deck.config[inp.dataset.srs] = Number(inp.value);
+      saveDeck(deck);
+    }));
+    el.querySelectorAll("[data-add-search]").forEach((inp) => inp.addEventListener("input", () => {
+      app.recallSearch[inp.dataset.addSearch] = inp.value;
+      if (inp.dataset.addSearch === "highlights") renderAddHighlights(deck); else renderAddFlashcards(deck);
+    }));
+    el.querySelector("[data-add-all-highlights]")?.addEventListener("click", () => {
+      const avail = availableHighlights(deck);
+      avail.forEach((h) => deck.cards.push({ type: "highlight", ref: h.id }));
+      saveDeck(deck); renderDeckCards(deck); renderAddHighlights(deck);
+      toast(`${avail.length} highlight${avail.length === 1 ? "" : "s"} added`);
+    });
+    el.querySelector("[data-add-all-flashcards]")?.addEventListener("click", () => {
+      const avail = availableFlashcards(deck);
+      avail.forEach((f) => deck.cards.push({ type: "flashcard", ref: f.id }));
+      saveDeck(deck); renderDeckCards(deck); renderAddFlashcards(deck);
+      toast(`${avail.length} card${avail.length === 1 ? "" : "s"} added`);
+    });
+    document.getElementById("recall-add-verse-input")?.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      const raw = e.target.value.trim();
+      const p = parseHighlightRef(raw);
+      if (!p) { toast("Use a reference like John 1:1"); return; }
+      const book = app.books.find((b) => b.toLowerCase() === p.book.toLowerCase()) || app.books.find((b) => b.toLowerCase().startsWith(p.book.toLowerCase()));
+      if (!book) { toast(`Unknown book: ${p.book}`); return; }
+      const ref = `${book} ${p.chapter}:${p.vStart}${p.vEnd !== p.vStart ? `-${p.vEnd}` : ""}`;
+      if ((deck.cards || []).some((c) => c.type === "verse" && c.ref === ref)) { toast("Verse already in deck"); return; }
+      deck.cards.push({ type: "verse", ref });
+      e.target.value = "";
+      saveDeck(deck); renderDeckCards(deck);
+      toast(`${ref} added`);
+    });
     renderDeckCards(deck);
     renderAddHighlights(deck);
     renderAddFlashcards(deck);
@@ -1722,7 +1828,7 @@
       renderRecallDecks();
       renderRecallEditor(d);
     });
-    document.getElementById("recall-random")?.addEventListener("click", () => toast("Random deck — study session coming soon"));
+    document.getElementById("recall-random")?.addEventListener("click", startRandomRecall);
     document.addEventListener("click", (e) => {
       const edit = e.target.closest("[data-deck-edit]");
       const del = e.target.closest("[data-deck-delete]");
@@ -1735,8 +1841,332 @@
           if (window.RitualData?.ready) window.RitualData.deleteDeck(d.id).catch(() => {});
           renderRecallDecks();
         }
-      } else if (recall) { toast("Study session coming soon"); }
+      } else if (recall) { startRecallSession(recall.dataset.deckRecall); }
     });
+  }
+
+  // ── RECALL: study session + SRS ─────────────────────────────
+  const RECALL_SRS_DEFAULTS = { newPerDay: 20, ease: 2.5, maxInterval: 365 };
+  let recallSession = null;
+
+  function deckSrsConfig(deck) {
+    const c = (deck && deck.config) || {};
+    return {
+      newPerDay: clamp(c.newPerDay ?? RECALL_SRS_DEFAULTS.newPerDay, 1, 999),
+      ease: clamp(c.ease ?? RECALL_SRS_DEFAULTS.ease, 1.3, 4),
+      maxInterval: clamp(c.maxInterval ?? RECALL_SRS_DEFAULTS.maxInterval, 1, 3650),
+    };
+  }
+
+  // Deck entries are references to existing domain objects (highlights, cards,
+  // verses) — resolve at session time so edits stay live everywhere.
+  function resolveDeckCard(entry) {
+    if (!entry || !entry.type) return null;
+    const key = `${entry.type}:${entry.ref}`;
+    if (entry.type === "flashcard") {
+      const f = app.flashcards.find((x) => x.id === entry.ref);
+      if (!f) return null;
+      return {
+        key, type: "flashcard", entry, sourceId: f.id, lexical: f.lexical || {}, isWord: f.kind === "word",
+        kicker: `${f.kind || "card"}${f.sourceRef ? ` · ${f.sourceRef}` : ""}`,
+        front: entry.front || f.front || "", back: entry.back || f.back || "",
+      };
+    }
+    if (entry.type === "highlight") {
+      const h = app.highlights.find((x) => x.id === entry.ref);
+      if (!h) return null;
+      return {
+        key, type: "highlight", entry,
+        kicker: `highlight${(h.tags || []).length ? ` · ${h.tags.join(", ")}` : ""}`,
+        front: entry.front || h.ref || "Highlight", back: entry.back || h.text || "",
+      };
+    }
+    if (entry.type === "verse") {
+      let text = "";
+      const p = parseHighlightRef(entry.ref || "");
+      if (p && app.bible && !(app.bible instanceof Promise) && app.bible[p.book]?.[p.chapter]) {
+        const vs = app.bible[p.book][p.chapter];
+        for (let v = p.vStart; v <= p.vEnd; v++) if (vs[v]) text += (text ? " " : "") + vs[v];
+      }
+      return { key, type: "verse", entry, kicker: "verse", front: entry.front || entry.ref || "Verse", back: entry.back || text || "(text unavailable)" };
+    }
+    return null;
+  }
+
+  function startRecallSession(deckId) {
+    const deck = deckById(deckId);
+    if (!deck) return;
+    const all = (deck.cards || []).map(resolveDeckCard).filter(Boolean);
+    if (!all.length) { toast("Add cards to this deck first"); return; }
+    const cfg = deckSrsConfig(deck);
+    const srs = (deck.config && deck.config.srs) || {};
+    const now = Date.now();
+    let newLeft = cfg.newPerDay;
+    const cards = all.filter((c) => {
+      const st = srs[c.key];
+      if (st) return !st.due || st.due <= now;
+      if (newLeft <= 0) return false;
+      newLeft--;
+      return true;
+    });
+    if (!cards.length) cards.push(...all); // nothing due — let the user study anyway
+    cards.sort((a, b) => {
+      const da = srs[a.key]?.due || 0, db = srs[b.key]?.due || 0;
+      if (da && db) return da - db;
+      if (da) return -1;
+      if (db) return 1;
+      return 0;
+    });
+    recallSession = { deck, cards, idx: 0, flipped: false, correct: 0 };
+    focus.setFocus("recall");
+    document.querySelector(".recall-workbench")?.classList.add("studying");
+    renderRecallSession();
+  }
+
+  function startRandomRecall() {
+    const pool = (app.decks || []).filter((d) => (d.cards || []).length);
+    if (!pool.length) { toast("No decks with cards yet"); return; }
+    startRecallSession(pool[Math.floor(Math.random() * pool.length)].id);
+  }
+
+  function endRecallSession() {
+    recallSession = null;
+    document.querySelector(".recall-workbench")?.classList.remove("studying");
+    const el = document.getElementById("recall-session");
+    if (el) { el.classList.add("hidden"); el.innerHTML = ""; }
+    renderRecallDecks();
+  }
+
+  function recallBackHtml(c) {
+    if (c.type === "flashcard" && c.isWord && !c.entry.back) {
+      return wordCardBodyHtml({ lexical: c.lexical, back: c.back });
+    }
+    return esc(c.back);
+  }
+
+  function renderRecallSession() {
+    const el = document.getElementById("recall-session");
+    if (!el || !recallSession) return;
+    const s = recallSession;
+    const c = s.cards[s.idx];
+    if (!c) return renderRecallDone();
+    el.classList.remove("hidden");
+    el.innerHTML = `
+      <div class="recall-session-head">
+        <button class="recall-btn" data-recall-act="exit" type="button">&larr; Decks</button>
+        <div class="recall-session-title">${esc(s.deck.title || "Recall")}</div>
+        <div class="recall-session-progress">${s.idx + 1} / ${s.cards.length}${s.correct ? ` · ${s.correct} right` : ""}</div>
+      </div>
+      <div class="recall-stage">
+        <div class="recall-face ${s.flipped ? "flipped" : ""}" data-recall-act="flip">
+          <div class="recall-face-kicker">${esc(c.kicker)}</div>
+          <div class="recall-face-front" id="recall-face-front">${esc(c.front)}</div>
+          <div class="recall-face-back ${s.flipped ? "" : "hidden"}" id="recall-face-back">${s.flipped ? recallBackHtml(c) : ""}</div>
+        </div>
+        <div class="recall-controls">
+          ${s.flipped
+            ? `<div class="recall-grade">
+                <button class="recall-btn danger" data-recall-act="grade" data-grade="again" type="button">Again <kbd>1</kbd></button>
+                <button class="recall-btn" data-recall-act="grade" data-grade="hard" type="button">Hard <kbd>2</kbd></button>
+                <button class="recall-btn primary" data-recall-act="grade" data-grade="good" type="button">Good <kbd>3</kbd></button>
+                <button class="recall-btn" data-recall-act="grade" data-grade="easy" type="button">Easy <kbd>4</kbd></button>
+              </div>`
+            : `<button class="recall-btn primary recall-flip-btn" data-recall-act="flip" type="button">Show answer <kbd>Space</kbd></button>`}
+          <button class="recall-btn" data-recall-act="edit" type="button">Edit card</button>
+        </div>
+        <div class="recall-session-hint">${s.flipped ? "Grade yourself — scheduling saves to this deck." : "Recall the answer, then flip."}</div>
+      </div>
+      <div id="recall-777" class="recall-777" aria-hidden="true"><span>7</span><span>7</span><span>7</span></div>`;
+  }
+
+  function renderRecallDone() {
+    const s = recallSession;
+    const el = document.getElementById("recall-session");
+    if (!s || !el) return;
+    const total = s.cards.length, pct = total ? Math.round((s.correct / total) * 100) : 0;
+    el.classList.remove("hidden");
+    el.innerHTML = `<div class="recall-done">
+      <div class="recall-done-num">${s.correct}<span>/${total}</span></div>
+      <div class="recall-done-label">right this session</div>
+      <div class="recall-done-sub">${pct}% · scheduling saved to “${esc(s.deck.title || "deck")}”</div>
+      <div class="recall-done-actions">
+        <button class="recall-btn primary" data-recall-act="restart" type="button">Study again</button>
+        <button class="recall-btn" data-recall-act="exit" type="button">Back to decks</button>
+      </div>
+    </div>
+    <div id="recall-777" class="recall-777" aria-hidden="true"><span>7</span><span>7</span><span>7</span></div>`;
+  }
+
+  function beginRecallEdit() {
+    const s = recallSession;
+    if (!s) return;
+    const front = document.getElementById("recall-face-front");
+    const back = document.getElementById("recall-face-back");
+    if (!front || !back) return;
+    const c = s.cards[s.idx];
+    front.contentEditable = "true";
+    back.contentEditable = "true";
+    front.classList.add("editing");
+    back.classList.add("editing");
+    back.classList.remove("hidden");
+    if (!back.innerHTML.trim() && c) back.innerHTML = recallBackHtml(c);
+    s.flipped = true;
+    const controls = document.querySelector(".recall-controls");
+    if (controls && !document.getElementById("recall-save-edit")) {
+      const b = document.createElement("button");
+      b.id = "recall-save-edit";
+      b.className = "recall-btn primary";
+      b.type = "button";
+      b.dataset.recallAct = "save-edit";
+      b.textContent = "Save card";
+      controls.appendChild(b);
+    }
+    front.focus();
+  }
+
+  async function saveRecallEdit() {
+    const s = recallSession;
+    if (!s) return;
+    const c = s.cards[s.idx];
+    const front = document.getElementById("recall-face-front");
+    const back = document.getElementById("recall-face-back");
+    const f = (front?.innerText || "").trim(), b = (back?.innerText || "").trim();
+    if (!f || !b) { toast("Both sides need text"); return; }
+    c.front = f;
+    c.back = b;
+    c.entry.front = f;
+    c.entry.back = b;
+    if (c.type === "flashcard") {
+      const rec = app.flashcards.find((x) => x.id === c.sourceId);
+      if (rec) { rec.front = f; rec.back = b; }
+      if (window.RitualData?.ready) window.RitualData.updateFlashcard(c.sourceId, { front: f, back: b }).catch(() => {});
+      renderRecallWords();
+      renderRecallCards();
+    } else {
+      saveDeck(s.deck);
+    }
+    s.editing = false;
+    renderRecallSession();
+    toast("Card saved");
+  }
+
+  function gradeRecallCard(grade) {
+    const s = recallSession;
+    if (!s || !s.flipped) return;
+    const c = s.cards[s.idx];
+    if (!c) return;
+    const cfg = deckSrsConfig(s.deck);
+    s.deck.config = s.deck.config || {};
+    const srs = s.deck.config.srs = s.deck.config.srs || {};
+    const st = srs[c.key] || { ease: cfg.ease, interval: 0, reps: 0, lapses: 0, due: 0 };
+    const now = Date.now();
+    if (grade === "again") {
+      st.interval = 0;
+      st.lapses = (st.lapses || 0) + 1;
+      st.ease = Math.max(1.3, (st.ease || cfg.ease) - 0.2);
+    } else if (grade === "hard") {
+      st.interval = Math.max(1, Math.round((st.interval || 0) * 1.2));
+      st.ease = Math.max(1.3, (st.ease || cfg.ease) - 0.05);
+    } else if (grade === "good") {
+      st.interval = st.interval ? Math.max(2, Math.round(st.interval * (st.ease || cfg.ease))) : 1;
+      st.reps = (st.reps || 0) + 1;
+      s.correct++;
+    } else if (grade === "easy") {
+      st.interval = Math.max(2, Math.round((st.interval ? st.interval * (st.ease || cfg.ease) : 1) * 1.3));
+      st.ease = Math.min(4, (st.ease || cfg.ease) + 0.15);
+      st.reps = (st.reps || 0) + 1;
+      s.correct++;
+    }
+    st.interval = Math.min(cfg.maxInterval, st.interval);
+    st.due = now + st.interval * 86400000;
+    st.last = now;
+    srs[c.key] = st;
+    saveDeck(s.deck);
+    const correct = grade === "good" || grade === "easy";
+    s.flipped = false;
+    s.idx++;
+    if (s.idx >= s.cards.length) renderRecallDone(); else renderRecallSession();
+    if (correct) play777(); // after render — the overlay is recreated each card
+  }
+
+  // Golden slot-machine 777 — placeholder, modular: swap the markup/animation.
+  function play777() {
+    const el = document.getElementById("recall-777");
+    if (!el) return;
+    el.classList.remove("play");
+    void el.offsetWidth;
+    el.classList.add("play");
+    clearTimeout(play777._t);
+    play777._t = setTimeout(() => el.classList.remove("play"), 1900);
+  }
+
+  document.addEventListener("click", (e) => {
+    const actEl = e.target.closest("[data-recall-act]");
+    if (!actEl || !recallSession) return;
+    if (actEl.dataset.recallAct === "flip" && e.target.closest("[contenteditable='true']")) return;
+    const act = actEl.dataset.recallAct;
+    if (act === "flip") {
+      if (!recallSession.flipped) { recallSession.flipped = true; renderRecallSession(); }
+    } else if (act === "grade") gradeRecallCard(actEl.dataset.grade);
+    else if (act === "exit") endRecallSession();
+    else if (act === "restart") startRecallSession(recallSession.deck.id);
+    else if (act === "edit") beginRecallEdit();
+    else if (act === "save-edit") saveRecallEdit();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (!recallSession) return;
+    if (e.target.closest && e.target.closest("input, textarea, [contenteditable='true']")) return;
+    if (e.code === "Space") {
+      e.preventDefault();
+      if (!recallSession.flipped) { recallSession.flipped = true; renderRecallSession(); }
+      return;
+    }
+    if (e.key === "Escape") { endRecallSession(); return; }
+    if (!recallSession.flipped) return;
+    const map = { "1": "again", "2": "hard", "3": "good", "4": "easy" };
+    if (map[e.key]) { e.preventDefault(); gradeRecallCard(map[e.key]); }
+  });
+
+  // ── SETTINGS (master config UI) ────────────────────────────
+  function renderSettings() {
+    const body = document.getElementById("settings-body");
+    if (!body) return;
+    const dir = RITUAL_CONFIG.hebrewDirection === "rtl" ? "rtl" : "ltr";
+    body.innerHTML = `
+      <div class="auth-section">
+        <div class="settings-row">
+          <div class="settings-copy">
+            <div class="settings-label">Hebrew text direction</div>
+            <div class="settings-hint">Word order in the interlinear and word cards. Default is left-to-right for English readers.</div>
+          </div>
+          <div class="settings-seg" role="group" aria-label="Hebrew text direction">
+            <button type="button" data-config-hebdir="ltr" class="${dir === "ltr" ? "active" : ""}">Left &rarr; Right</button>
+            <button type="button" data-config-hebdir="rtl" class="${dir === "rtl" ? "active" : ""}">Right &rarr; Left</button>
+          </div>
+        </div>
+        <div class="settings-note">More display settings will collect here.</div>
+      </div>`;
+    body.querySelectorAll("[data-config-hebdir]").forEach((b) => b.addEventListener("click", () => {
+      setConfig("hebrewDirection", b.dataset.configHebdir);
+      renderSettings();
+    }));
+  }
+
+  function bindSettings() {
+    const gear = document.getElementById("settings-button");
+    if (!gear) return;
+    const modal = document.createElement("div");
+    modal.id = "settings-modal";
+    modal.className = "auth-modal hidden";
+    modal.innerHTML = `<div class="auth-card">
+      <div class="auth-head"><span class="auth-title">Settings</span><button id="settings-close" class="auth-close" type="button" aria-label="Close">&times;</button></div>
+      <div id="settings-body" class="auth-body"></div>
+    </div>`;
+    document.body.appendChild(modal);
+    gear.addEventListener("click", () => { modal.classList.remove("hidden"); renderSettings(); });
+    modal.querySelector("#settings-close").addEventListener("click", () => modal.classList.add("hidden"));
+    renderSettings();
   }
 
   function renderRecallStudies() {
@@ -2047,6 +2477,7 @@
         wrapFragmentWithMark(bodies[0], h.text, h.color, h.id);
       }
     }
+    applyIlbHighlights();
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -2141,9 +2572,15 @@
     if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
       const r = sel.getRangeAt(0);
       const vlist = document.getElementById("verse-list");
+      const ilbList = document.getElementById("ilb-list");
       const scEl = r.startContainer.nodeType === 3 ? r.startContainer.parentElement : r.startContainer;
       const ecEl = r.endContainer.nodeType === 3 ? r.endContainer.parentElement : r.endContainer;
       if (vlist && vlist.contains(scEl) && vlist.contains(ecEl) && r.toString().trim()) {
+        readerDownVerse = null;
+        showHighlightBar(r);
+        return;
+      }
+      if (ilbList && ilbList.contains(scEl) && ilbList.contains(ecEl) && r.toString().trim()) {
         readerDownVerse = null;
         showHighlightBar(r);
         return;
@@ -2173,7 +2610,7 @@
   function hlById(id) { return app.highlights.find((h) => h.id === id); }
 
   function setMarkColor(id, color) {
-    document.querySelectorAll(`.verse-body mark[data-hl-id="${id}"]`).forEach((m) => {
+    document.querySelectorAll(`.verse-body mark[data-hl-id="${id}"], .ilb-word[data-hl-id="${id}"]`).forEach((m) => {
       m.classList.forEach((c) => { if (c.startsWith("hl-")) m.classList.remove(c); });
       m.classList.add("hl-" + color);
     });
@@ -2183,6 +2620,10 @@
     document.querySelectorAll(`.verse-body mark[data-hl-id="${id}"]`).forEach((m) => {
       const p = m.parentNode;
       if (p) { p.replaceChild(document.createTextNode(m.textContent), m); p.normalize(); }
+    });
+    document.querySelectorAll(`.ilb-word[data-hl-id="${id}"]`).forEach((w) => {
+      w.classList.forEach((c) => { if (c.startsWith("hl-")) w.classList.remove(c); });
+      delete w.dataset.hlId;
     });
   }
 
@@ -2216,7 +2657,77 @@
     return { start, end, text, ref };
   }
 
+  // Selections inside the center interlinear are verse-anchored highlights.
+  function selectionInIlb(range) {
+    const list = document.getElementById("ilb-list");
+    if (!list || !ilbRef) return null;
+    const elOf = (n) => (n.nodeType === 3 ? n.parentElement : n);
+    const sc = elOf(range.startContainer), ec = elOf(range.endContainer);
+    if (!sc || !ec || !list.contains(sc) || !list.contains(ec)) return null;
+    const verseEl = sc.closest(".ilb-verse");
+    const vn = verseEl?.dataset.verse || verseEl?.querySelector(".ilb-vnum")?.textContent?.trim();
+    if (!vn) return null;
+    return { verse: vn, ref: `${ilbRef.book} ${ilbRef.chapter}:${vn}` };
+  }
+
+  function tintIlbChip(btn, id, color) {
+    btn.dataset.hlId = id;
+    btn.classList.forEach((c) => { if (c.startsWith("hl-")) btn.classList.remove(c); });
+    btn.classList.add("hl-" + color);
+  }
+
+  function tintIlbRange(range, id, color) {
+    document.querySelectorAll("#ilb-list .ilb-word").forEach((btn) => {
+      let hit = false;
+      try { hit = range.intersectsNode(btn); } catch {}
+      if (hit) tintIlbChip(btn, id, color);
+    });
+  }
+
+  function applyIlbHighlight(range, info, color, tags) {
+    const text = range.toString().replace(/\s+/g, " ").trim();
+    if (!text) return;
+    tags = cleanTags(tags);
+    const id = (crypto.randomUUID ? crypto.randomUUID() : "hl-" + Date.now());
+    const hl = { id, ref: info.ref, targetRef: info.ref, text, color, tags, createdAt: Date.now() };
+    app.highlights.push(hl);
+    if (window.RitualData?.ready) {
+      window.RitualData.createHighlight({ id, ref: info.ref, text, color, tags }).catch(() => {});
+    }
+    tintIlbRange(range, id, color);
+    window.getSelection()?.removeAllRanges?.();
+    hlRange = null;
+    hlEditId = id;
+    renderHighlightBarState();
+    renderRecallHighlights();
+    toast(tags.length ? `Highlight added · ${tags.join(", ")}` : "Highlight added");
+  }
+
+  // Re-tint interlinear chips from stored highlights after each render. The
+  // match is by word surface text (highlights store text, not offsets).
+  function applyIlbHighlights() {
+    if (!ilbRef) return;
+    const list = document.getElementById("ilb-list");
+    if (!list) return;
+    for (const h of app.highlights || []) {
+      const p = parseHighlightRef(h.ref || h.targetRef || "");
+      if (!p || p.book !== ilbRef.book || String(p.chapter) !== String(ilbRef.chapter)) continue;
+      const txt = String(h.text || "").replace(/\s+/g, " ").trim();
+      if (!txt) continue;
+      for (let v = p.vStart; v <= p.vEnd; v++) {
+        const block = list.querySelector(`.ilb-verse[data-verse="${v}"]`);
+        if (!block) continue;
+        block.querySelectorAll(".ilb-word").forEach((btn) => {
+          const surface = btn.querySelector(".ilb-surface")?.textContent || "";
+          if (surface && txt.includes(surface)) tintIlbChip(btn, h.id, h.color || "gold");
+        });
+      }
+    }
+  }
+
   function applyHighlight(range, color, tags) {
+    const ilb = selectionInIlb(range);
+    if (ilb) { applyIlbHighlight(range, ilb, color, tags); return; }
     const desc = describeSelection(range);
     if (!desc.text.trim()) return;
     tags = cleanTags(tags);
@@ -2581,6 +3092,44 @@
     return s;
   }
 
+  // Lexicon outlines ("1) land, earth 1a) earth 1a1) whole earth") are a tree
+  // in disguise: the numeric/alpha prefix is the indentation. Parse at render
+  // time — no DB rewrite — into human-readable, indented lines.
+  function parseLexicon(text) {
+    let s = String(text || "").replace(/\s+/g, " ").trim();
+    if (!s) return [];
+    s = s.replace(/^[:;\u2014-]\s*/, "");
+    const marks = [];
+    const re = /(?:^|\s)(\d+(?:[a-z]+\d*)*\))/g;
+    let m;
+    while ((m = re.exec(s))) {
+      const marker = m[1];
+      const start = m.index + m[0].lastIndexOf(marker);
+      marks.push({ start, end: start + marker.length, marker });
+    }
+    if (!marks.length) return [{ depth: 0, marker: "", text: s }];
+    const out = [];
+    const lead = s.slice(0, marks[0].start).trim();
+    if (lead) out.push({ depth: 0, marker: "", text: lead });
+    marks.forEach((mk, i) => {
+      const body = s.slice(mk.end, i + 1 < marks.length ? marks[i + 1].start : s.length).trim();
+      if (!body) return;
+      const digits = (mk.marker.match(/\d/g) || []).length;
+      const letters = (mk.marker.match(/[a-z]/g) || []).length;
+      out.push({ depth: Math.max(0, Math.min(8, digits - 1 + letters)), marker: mk.marker, text: body });
+    });
+    return out;
+  }
+
+  function lexiconHtml(text) {
+    const lines = parseLexicon(text);
+    if (!lines.length) return "";
+    if (lines.length === 1 && !lines[0].marker) return esc(lines[0].text);
+    return lines.map((l) => `<div class="lex-line" style="--lex-depth:${l.depth}">` +
+      (l.marker ? `<span class="lex-marker">${esc(l.marker)}</span>` : "") +
+      `<span class="lex-text">${esc(l.text)}</span></div>`).join("");
+  }
+
   function showTooltip(w) {
     const d = w.dataset; if (!d.strongs && !d.meaning && !d.kjv && !d.domains) return;
     let h = ""; if (d.strongs) h += `<div class="tt-strongs">${esc(d.strongs)}</div>`; if (d.meaning) h += `<div class="tt-meaning">${esc(d.meaning)}</div>`; if (d.glosses) h += `<div class="tt-gloss">${esc(d.glosses)}</div>`; if (d.kjv) h += `<div class="tt-kjv">KJV: ${esc(d.kjv)}</div>`; if (d.domains) h += `<div class="tt-domain">${esc(d.domains)}</div>`;
@@ -2643,7 +3192,7 @@
     const P = wordHost === "left" ? "lenrich-" : "";
     let h = '<div class="wd-header">';
     h += `<span class="wd-original">${esc(orig)}</span>`; if (xl) h += `<span class="wd-translit">${esc(xl)}</span>`; if (sn) h += `<span class="wd-strongs">${esc(sn)}</span>`;
-    h += '</div>'; if (d.meaning) h += `<div class="wd-meaning">${esc(d.meaning)}</div>`; if (d.glosses) h += `<div class="wd-glosses">${esc(d.glosses)}</div>`; if (d.kjv) h += `<div class="wd-kjv">KJV: ${esc(d.kjv)}</div>`; if (d.domains) h += `<div class="wd-domains">${esc(d.domains)}</div>`;
+    h += '</div>'; if (d.meaning) h += `<div class="wd-meaning lex-outline">${lexiconHtml(d.meaning)}</div>`; if (d.glosses) h += `<div class="wd-glosses">${esc(d.glosses)}</div>`; if (d.kjv) h += `<div class="wd-kjv">KJV: ${esc(d.kjv)}</div>`; if (d.domains) h += `<div class="wd-domains">${esc(d.domains)}</div>`;
     h += `<div class="wd-actions"><button id="${P}wd-add-card" type="button" class="wd-btn">Add Word Card</button><button id="${P}wd-ask-levi" type="button" class="wd-btn wd-btn-gold">Ask Levi about this word</button></div>`;
     h += `<div id="${P}wd-related" class="wd-related"></div>`; c.innerHTML = h; c.style.display = "block";
     document.getElementById(P + "wd-add-card")?.addEventListener("click", addActiveWordCard);
