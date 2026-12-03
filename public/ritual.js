@@ -89,7 +89,7 @@
     get data() { return app.focus.data; },
 
     setFocus(type, data = null) {
-      const prev = app.focus.type;
+        const prev = app.focus.type;
       app.focus = { type, data };
       document.body.classList.remove("focus-scripture", "focus-study", "focus-notebook", "focus-coming-soon", "focus-levi", "focus-enrichment", "focus-studies");
       document.body.classList.add(`focus-${type}`);
@@ -140,7 +140,12 @@
       tab.addEventListener("click", () => {
         const kind = tab.dataset.center;
         if (kind === "scripture") focus.setFocus("scripture");
-        else if (kind === "notebook") focus.setFocus("coming-soon", kind);
+        else if (kind === "notebook") {
+          const nb = app.notebooks.find((n) => n.id === app.activeNotebook) || app.notebooks[0];
+          if (nb) openNotebook(nb.id);
+          else if (window.RitualData?.ready) createNewNotebook();
+          else toast("Sign in to create notebooks");
+        }
         else if (kind === "recall") { focus.setFocus("recall"); renderRecallDecks(); }
         else if (kind === "studies") { focus.setFocus("studies"); openStudiesGraph(); }
         else if (kind === "levi") focus.setFocus("levi");
@@ -918,7 +923,10 @@
 
   // ── FOCUS MOVE BUTTONS ────────────────────────────────────
   function bindFocusMoveButtons() {
-    document.querySelectorAll("[data-focus]").forEach((btn) => {
+    // Real buttons only. The focus-content containers carry data-focus too —
+    // binding them made every click inside a document re-assert focus and
+    // stomp cross-panel navigation (e.g. notebook reference clicks).
+    document.querySelectorAll("button[data-focus]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const type = btn.dataset.focus;
         if (type) focus.setFocus(type);
@@ -1316,175 +1324,528 @@
     }
   });
 
-  // ── NOTEBOOK EDITOR ─────────────────────────────────────────
+  // ── NOTEBOOKS: continuous markdown documents ────────────────
+  // One notebook = one searchable document. Legacy notebooks (notes[] entries)
+  // are joined into the document on read and converge to `body` on first save.
+  const NB_REF_PREFIX = "Note:";
+  let nbSaveTimer = null;
+  let nbCtxRef = null;
+
+  function notebookBody(nb) {
+    if (!nb) return "";
+    if (typeof nb.body === "string" && nb.body.trim()) return nb.body;
+    return (nb.notes || []).map((n) => (typeof n === "string" ? n : n?.text || "")).filter(Boolean).join("\n\n");
+  }
+
+  function notebookRef(nb) { return `${NB_REF_PREFIX} ${nb?.title || "Untitled notebook"}`; }
+
+  function notebookPrivate(nb) {
+    if (!nb) return false;
+    return !!nb.private || (nb.tags || []).includes("private") || /\[private\]/i.test(notebookBody(nb));
+  }
+
+  function activeNotebook() { return app.notebooks.find((n) => n.id === app.activeNotebook) || null; }
+
   function bindNotebookEditor() {
-    const select = document.getElementById("nb-select");
-    const newBtn = document.getElementById("nb-new");
-    const createBtn = document.getElementById("nb-new-create");
-    const cancelBtn = document.getElementById("nb-new-cancel");
+    document.getElementById("nb-new")?.addEventListener("click", createNewNotebook);
+    document.getElementById("nb-search")?.addEventListener("input", () => renderNotebookList());
 
-    if (select) select.addEventListener("change", () => { selectNotebook(select.value); });
-    if (newBtn) newBtn.addEventListener("click", () => { document.getElementById("nb-new-form")?.classList.toggle("hidden"); });
-    if (createBtn) createBtn.addEventListener("click", createNewNotebook);
-    if (cancelBtn) cancelBtn.addEventListener("click", () => { document.getElementById("nb-new-form")?.classList.add("hidden"); });
+    const title = document.getElementById("nb-doc-title");
+    if (title) title.addEventListener("input", () => { scheduleNotebookSave(); renderNbMeta(); });
+    title?.addEventListener("blur", () => saveNotebookDoc(true));
 
-    // Focus notebook editor bindings
-    const focusEditor = document.getElementById("nb-focus-editor");
-    const focusSave = document.getElementById("nb-focus-save");
-    const focusDelete = document.getElementById("nb-focus-delete");
-    if (focusEditor) focusEditor.addEventListener("input", () => { app.entryDirty = true; });
-    if (focusSave) focusSave.addEventListener("click", saveFocusEntry);
-    if (focusDelete) focusDelete.addEventListener("click", deleteFocusEntry);
+    const editor = document.getElementById("nb-doc-editor");
+    if (editor) {
+      editor.addEventListener("input", () => { scheduleNotebookSave(); updateNbCounts(); });
+      editor.addEventListener("contextmenu", onNotebookContextMenu);
+      editor.addEventListener("blur", () => saveNotebookDoc(true));
+      editor.addEventListener("keydown", (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveNotebookDoc(true); }
+      });
+    }
 
-    // Focus tag buttons
-    ["nb-focus-tag-ask", "nb-focus-tag-crossref", "nb-focus-tag-study", "nb-focus-tag-private"].forEach((id) => {
-      const btn = document.getElementById(id);
-      if (btn) btn.addEventListener("click", () => insertFocusTag(id));
-    });
+    document.getElementById("nb-mode-write")?.addEventListener("click", () => setNotebookMode("write"));
+    document.getElementById("nb-mode-read")?.addEventListener("click", () => setNotebookMode("read"));
+    document.getElementById("nb-doc-copy")?.addEventListener("click", copyNotebookMarkdown);
+    document.getElementById("nb-doc-recall")?.addEventListener("click", sendNotebookToRecall);
+    document.getElementById("nb-doc-private")?.addEventListener("click", toggleNotebookPrivate);
+    document.getElementById("nb-doc-delete")?.addEventListener("click", deleteActiveNotebook);
+
+    const preview = document.getElementById("nb-doc-preview");
+    if (preview) {
+      preview.addEventListener("click", (e) => {
+        const nbLink = e.target.closest("[data-nb-title]");
+        if (nbLink) {
+          const target = (app.notebooks || []).find((n) => (n.title || "") === nbLink.dataset.nbTitle);
+          if (target) openNotebook(target.id); else toast("Notebook not found");
+          return;
+        }
+        const refEl = e.target.closest("[data-nb-ref]");
+        if (refEl) { openScriptureRef(refEl.dataset.nbRef); return; }
+        const mark = e.target.closest("mark[data-hl-id]");
+        if (mark) { const h = hlById(mark.dataset.hlId); if (h) showHighlightEdit(h); }
+      });
+    }
+
+    bindNotebookContextMenu();
+    bindNotebookHighlightNote();
   }
 
-  function renderNotebookSelect() {
-    const sel = document.getElementById("nb-select");
-    if (!sel) return;
-    sel.innerHTML = app.notebooks.map((nb) => `<option value="${esc(nb.id)}">${esc(nb.title || nb.id)}</option>`).join("");
-    if (app.activeNotebook) sel.value = app.activeNotebook;
-    else if (app.notebooks.length) { sel.value = app.notebooks[0].id; selectNotebook(app.notebooks[0].id); }
-  }
-
-  function selectNotebook(id) {
-    app.activeNotebook = id;
-    app.activeEntryIdx = -1;
-    const nb = app.notebooks.find((n) => n.id === id);
-    renderNotebookEntries(nb);
-  }
-
-  function renderNotebookEntries(nb) {
-    const el = document.getElementById("nb-entries");
+  function renderNotebookList() {
+    const el = document.getElementById("nb-list");
     if (!el) return;
-    if (!nb || !nb.notes?.length) {
-      el.innerHTML = '<div class="levi-empty">No entries yet. Create one from the center editor.</div>';
+    const q = (document.getElementById("nb-search")?.value || "").trim().toLowerCase();
+    const list = (app.notebooks || []).filter((nb) => {
+      if (!q) return true;
+      return `${nb.title || ""}\n${notebookBody(nb)}`.toLowerCase().includes(q);
+    });
+    if (!list.length) {
+      el.innerHTML = `<div class="nb-panel-empty">${q ? "No notebooks match." : "No notebooks yet. Create one and start writing."}</div>`;
       return;
     }
-    el.innerHTML = nb.notes.map((note, i) => {
-      const text = typeof note === "string" ? note : note.text || "";
-      const tags = extractInlineTags(text);
-      const preview = text.replace(/\[(?:ask|cross ref|study|private)\]/g, "").trim().slice(0, 80);
-      return `<div class="nb-entry ${i === app.activeEntryIdx ? "active" : ""}" data-idx="${i}">
-        <div class="nb-entry-text">${esc(preview) || "<em>empty</em>"}</div>
-        ${tags.length ? `<div class="nb-entry-tags">${tags.map((t) => `<span class="nb-entry-tag ${t === "private" ? "private" : ""}">${esc(t)}</span>`).join("")}</div>` : ""}
-        <button class="nb-entry-focus-btn" type="button" data-focus-entry="${i}" title="Open in center">&rarr;</button>
+    el.innerHTML = list.map((nb) => {
+      const body = notebookBody(nb).replace(/[#>*_`\[\]]/g, "").replace(/\s+/g, " ").trim();
+      const cut = q ? body.toLowerCase().indexOf(q) : 0;
+      const snippet = body.slice(Math.max(0, cut - 30), Math.max(0, cut - 30) + 110);
+      const tags = (nb.tags || []).map((t) => `<span class="nb-entry-tag">${esc(t)}</span>`).join("");
+      return `<div class="nb-list-item ${nb.id === app.activeNotebook ? "active" : ""}" data-nb-open="${esc(nb.id)}">
+        <div class="nb-list-title">${notebookPrivate(nb) ? '<span class="nb-lock" title="Private">&#128274;</span>' : ""}${esc(nb.title || "Untitled notebook")}</div>
+        <div class="nb-list-snippet">${esc(snippet) || "<em>empty</em>"}</div>
+        ${tags ? `<div class="nb-entry-tags">${tags}</div>` : ""}
       </div>`;
     }).join("");
-    // Click entry → open in focus
-    el.querySelectorAll(".nb-entry").forEach((entry) => {
-      entry.addEventListener("click", (e) => {
-        if (e.target.closest("[data-focus-entry]")) return;
-        const idx = parseInt(entry.dataset.idx);
-        if (nb && nb.id) openNotebookEntry(nb.id, idx);
-      });
-    });
-    el.querySelectorAll("[data-focus-entry]").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const idx = parseInt(btn.dataset.focusEntry);
-        openNotebookEntry(nb.id, idx);
-      });
-    });
-  }
-
-  function extractInlineTags(text) {
-    const tags = [];
-    if (/\[ask\]/i.test(text)) tags.push("ask");
-    if (/\[cross ref\]/i.test(text)) tags.push("cross ref");
-    if (/\[study\]/i.test(text)) tags.push("study");
-    if (/\[private\]/i.test(text)) tags.push("private");
-    return tags;
+    el.querySelectorAll("[data-nb-open]").forEach((row) => row.addEventListener("click", () => openNotebook(row.dataset.nbOpen)));
   }
 
   async function createNewNotebook() {
-    const title = document.getElementById("nb-new-title")?.value?.trim();
-    const desc = document.getElementById("nb-new-desc")?.value?.trim();
-    if (!title) return;
+    if (!window.RitualData?.ready) { toast("Sign in to create notebooks"); return; }
     try {
-      const record = await window.RitualData.createNotebook({ title, description: desc || "" });
-      app.notebooks.push(record);
-      renderNotebookSelect();
-      selectNotebook(record.id);
-      document.getElementById("nb-new-form")?.classList.add("hidden");
-      document.getElementById("nb-new-title").value = "";
-      document.getElementById("nb-new-desc").value = "";
-      toast("Notebook created");
-    } catch (err) {
-      toast(err.message || "Failed");
+      const record = await window.RitualData.createNotebook({ title: "Untitled notebook", body: "" });
+      app.notebooks.unshift(record);
+      renderNotebookList();
+      openNotebook(record.id);
+      const t = document.getElementById("nb-doc-title");
+      t?.focus(); t?.select();
+    } catch (err) { toast(err.message || "Failed"); }
+  }
+
+  function openNotebook(id) {
+    const nb = app.notebooks.find((n) => n.id === id);
+    if (!nb) return;
+    app.activeNotebook = id;
+    const title = document.getElementById("nb-doc-title");
+    const editor = document.getElementById("nb-doc-editor");
+    if (title) title.value = nb.title || "";
+    if (editor) editor.value = notebookBody(nb);
+    setNotebookMode("write");
+    renderNbMeta();
+    updateNbCounts();
+    renderNotebookList();
+    focus.setFocus("notebook", { nbId: id });
+    const status = document.getElementById("nb-doc-status");
+    if (status) status.textContent = "";
+  }
+
+  function renderNbMeta() {
+    const nb = activeNotebook();
+    const meta = document.getElementById("nb-doc-meta");
+    const priv = document.getElementById("nb-doc-private");
+    if (meta) meta.textContent = nb ? (notebookPrivate(nb) ? "private · never sent to Levi" : "marks · references · recall") : "";
+    if (priv && nb) {
+      priv.classList.toggle("active", notebookPrivate(nb));
+      priv.textContent = notebookPrivate(nb) ? "\u{1F512} Private" : "Private";
     }
   }
 
-  // ── FOCUS NOTEBOOK EDITOR ──────────────────────────────────
-  async function saveFocusEntry() {
-    if (!app.activeNotebook || app.activeEntryIdx < 0) return;
-    const editor = document.getElementById("nb-focus-editor");
-    const text = editor?.value || "";
-    const nb = app.notebooks.find((n) => n.id === app.activeNotebook);
+  function updateNbCounts() {
+    const body = document.getElementById("nb-doc-editor")?.value || "";
+    const counts = document.getElementById("nb-doc-counts");
+    if (counts) counts.textContent = `${body.trim() ? body.trim().split(/\s+/).length : 0} words · ${body.length} chars`;
+  }
+
+  function setNotebookMode(mode) {
+    const editor = document.getElementById("nb-doc-editor");
+    const preview = document.getElementById("nb-doc-preview");
+    const writeBtn = document.getElementById("nb-mode-write");
+    const readBtn = document.getElementById("nb-mode-read");
+    if (!editor || !preview) return;
+    const read = mode === "read";
+    editor.classList.toggle("hidden", read);
+    preview.classList.toggle("hidden", !read);
+    writeBtn?.classList.toggle("active", !read);
+    readBtn?.classList.toggle("active", read);
+    if (read) renderNotebookPreview();
+  }
+
+  function scheduleNotebookSave() {
+    app.entryDirty = true;
+    const status = document.getElementById("nb-doc-status");
+    if (status) status.textContent = "Editing…";
+    clearTimeout(nbSaveTimer);
+    nbSaveTimer = setTimeout(() => saveNotebookDoc(), 800);
+  }
+
+  async function saveNotebookDoc(immediate) {
+    const nb = activeNotebook();
     if (!nb) return;
-
-    if (!Array.isArray(nb.notes)) nb.notes = [];
-    nb.notes[app.activeEntryIdx] = text;
-
+    if (nbSaveTimer) { clearTimeout(nbSaveTimer); nbSaveTimer = null; }
+    const title = document.getElementById("nb-doc-title")?.value?.trim() || "Untitled notebook";
+    const body = document.getElementById("nb-doc-editor")?.value ?? notebookBody(nb);
+    const legacy = !(typeof nb.body === "string" && nb.body.trim()) && (nb.notes || []).length > 0;
+    nb.title = title; nb.body = body;
+    const fields = { title, body };
+    if (legacy) { fields.notes = []; nb.notes = []; }
     try {
-      await window.RitualData.updateNotebookNotes(app.activeNotebook, nb.notes);
+      if (window.RitualData?.ready) await window.RitualData.updateNotebook(nb.id, fields);
       app.entryDirty = false;
-      const status = document.getElementById("nb-focus-save-status");
-      if (status) { status.textContent = "Saved"; status.classList.add("visible"); setTimeout(() => status.classList.remove("visible"), 2000); }
-      renderNotebookEntries(nb);
+      const status = document.getElementById("nb-doc-status");
+      if (status) { status.textContent = "Saved"; setTimeout(() => { if (status.textContent === "Saved") status.textContent = ""; }, 1600); }
+      renderNbMeta();
+      renderNotebookList();
     } catch (err) {
       toast(err.message || "Save failed");
     }
   }
 
-  async function deleteFocusEntry() {
-    if (!app.activeNotebook || app.activeEntryIdx < 0) return;
-    const nb = app.notebooks.find((n) => n.id === app.activeNotebook);
-    if (!nb || !Array.isArray(nb.notes)) return;
-    if (!confirm("Delete this entry?")) return;
-
-    nb.notes.splice(app.activeEntryIdx, 1);
-    app.activeEntryIdx = -1;
-    document.getElementById("nb-focus-editor").value = "";
-    focus.clearFocus();
-
+  async function toggleNotebookPrivate() {
+    const nb = activeNotebook();
+    if (!nb) return;
+    nb.private = !notebookPrivate(nb);
+    renderNbMeta();
     try {
-      await window.RitualData.updateNotebookNotes(app.activeNotebook, nb.notes);
-      renderNotebookEntries(nb);
-      toast("Entry deleted");
-    } catch (err) {
-      toast(err.message || "Delete failed");
+      if (window.RitualData?.ready) await window.RitualData.updateNotebook(nb.id, { private: nb.private });
+      toast(nb.private ? "Notebook is private — Levi will not read it" : "Notebook can be shared with Levi when you ask");
+    } catch (err) { toast(err.message || "Failed"); }
+  }
+
+  async function deleteActiveNotebook() {
+    const nb = activeNotebook();
+    if (!nb) return;
+    if (!confirm(`Delete notebook "${nb.title || "Untitled"}"?`)) return;
+    try {
+      if (window.RitualData?.ready) await window.RitualData.deleteNotebook(nb.id);
+      app.notebooks = app.notebooks.filter((n) => n.id !== nb.id);
+      app.activeNotebook = null;
+      document.getElementById("nb-doc-title").value = "";
+      document.getElementById("nb-doc-editor").value = "";
+      renderNotebookList();
+      focus.clearFocus();
+      toast("Notebook deleted");
+    } catch (err) { toast(err.message || "Delete failed"); }
+  }
+
+  async function copyNotebookMarkdown() {
+    const nb = activeNotebook();
+    if (!nb) return;
+    const body = document.getElementById("nb-doc-editor")?.value ?? notebookBody(nb);
+    const md = `# ${nb.title || "Untitled notebook"}\n\n${body}`;
+    try { await navigator.clipboard.writeText(md); toast("Markdown copied"); } catch { fallbackCopy(md); }
+  }
+
+  // ── Markdown rendering (live, safe) ─────────────────────────
+  function inlineMarkdown(text) {
+    let s = esc(text);
+    // [[nb:Title]] links to another notebook (cross-document navigation).
+    s = s.replace(/\[\[nb:([^\]]{1,120})\]\]/gi, (m, title) =>
+      `<span class="nb-notebook-link" data-nb-title="${title.trim()}">${title.trim()}</span>`);
+    // [[John 1:1]] embeds — verse quote resolved from the KJV already loaded.
+    s = s.replace(/\[\[([^\]]{3,80})\]\]/g, (m, ref) => {
+      const txt = verseTextForRef(ref);
+      return `<span class="nb-embed" data-nb-ref="${esc(ref.trim())}"><span class="nb-embed-ref">${esc(ref.trim())}</span>${txt ? `<span class="nb-embed-text">${esc(txt)}</span>` : ""}</span>`;
+    });
+    // Bare scripture references become links (skip inside already-built tags).
+    s = linkifyScriptureRefs(s);
+    // Emphasis + code + safe links.
+    s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/(^|[\s(])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    return s;
+  }
+
+  function linkifyScriptureRefs(html) {
+    if (!app.books?.length) return html;
+    const names = [...app.books].sort((a, b) => b.length - a.length).map((b) => b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const re = new RegExp(`\\b(${names.join("|")})\\s+(\\d{1,3}):(\\d{1,3})(?:-(\\d{1,3}))?\\b`, "gi");
+    // Do not linkify inside an existing tag's attributes: split on tags.
+    return html.split(/(<[^>]+>)/g).map((seg) => {
+      if (seg.startsWith("<")) return seg;
+      return seg.replace(re, (m) => `<span class="nb-ref" data-nb-ref="${esc(m)}">${m}</span>`);
+    }).join("");
+  }
+
+  function verseTextForRef(ref) {
+    if (!app.bible || app.bible instanceof Promise) return "";
+    const p = parseRef(ref);
+    if (!p?.book || !p.chapter) return "";
+    const vs = app.bible[p.book]?.[p.chapter];
+    if (!vs) return "";
+    if (p.verse) {
+      const start = Number(p.verse), end = Number(p.verseEnd || p.verse);
+      let out = "";
+      for (let v = start; v <= end; v++) if (vs[v]) out += (out ? " " : "") + vs[v];
+      return out;
     }
+    return "";
   }
 
-  function insertFocusTag(btnId) {
-    const editor = document.getElementById("nb-focus-editor");
+  function mdToHtml(md) {
+    const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
+    let html = "", list = null, quote = [], code = false, codeBuf = [];
+    const flushList = () => { if (list) { html += `</${list}>`; list = null; } };
+    const flushQuote = () => { if (quote.length) { html += `<blockquote>${quote.map((q) => `<p>${inlineMarkdown(q)}</p>`).join("")}</blockquote>`; quote = []; } };
+    const flushPara = () => {};
+    const para = [];
+    const flushParaNow = () => { if (para.length) { html += `<p>${para.map(inlineMarkdown).join("<br>")}</p>`; para.length = 0; } };
+
+    for (const raw of lines) {
+      const line = raw.replace(/\s+$/, "");
+      if (/^```/.test(line)) {
+        flushParaNow(); flushList(); flushQuote();
+        if (code) { html += `<pre><code>${esc(codeBuf.join("\n"))}</code></pre>`; codeBuf = []; code = false; }
+        else code = true;
+        continue;
+      }
+      if (code) { codeBuf.push(raw); continue; }
+      if (!line.trim()) { flushParaNow(); flushList(); flushQuote(); continue; }
+
+      const h = line.match(/^(#{1,4})\s+(.*)$/);
+      if (h) {
+        flushParaNow(); flushList(); flushQuote();
+        const lvl = Math.min(4, h[1].length);
+        html += `<h${lvl}>${inlineMarkdown(h[2])}</h${lvl}>`;
+        continue;
+      }
+      if (/^\s*(---|\*\*\*|___)\s*$/.test(line)) { flushParaNow(); flushList(); flushQuote(); html += "<hr>"; continue; }
+      if (/^>\s?/.test(line)) { flushParaNow(); flushList(); quote.push(line.replace(/^>\s?/, "")); continue; }
+      const ul = line.match(/^\s*[-*+]\s+(.*)$/);
+      if (ul) {
+        flushParaNow(); flushQuote();
+        if (list !== "ul") { flushList(); html += "<ul>"; list = "ul"; }
+        html += `<li>${inlineMarkdown(ul[1])}</li>`;
+        continue;
+      }
+      const ol = line.match(/^\s*(\d+)[.)]\s+(.*)$/);
+      if (ol) {
+        flushParaNow(); flushQuote();
+        if (list !== "ol") { flushList(); html += "<ol>"; list = "ol"; }
+        html += `<li>${inlineMarkdown(ol[2])}</li>`;
+        continue;
+      }
+      flushList(); flushQuote();
+      para.push(line);
+    }
+    if (code && codeBuf.length) html += `<pre><code>${esc(codeBuf.join("\n"))}</code></pre>`;
+    flushParaNow(); flushList(); flushQuote();
+    return html || '<p class="nb-preview-empty">Nothing written yet. Switch to Write and start.</p>';
+  }
+
+  function renderNotebookPreview() {
+    const nb = activeNotebook();
+    const el = document.getElementById("nb-doc-preview");
+    if (!el || !nb) return;
+    el.innerHTML = mdToHtml(notebookBody(nb) || document.getElementById("nb-doc-editor")?.value || "");
+    // Note highlights live in this document — wrap their text in the DOM so
+    // matches survive linkified references and inline markup.
+    const ref = notebookRef(nb);
+    (app.highlights || []).filter((h) => h.ref === ref && (h.text || "").trim()).forEach((h) => {
+      if (el.querySelector(`mark[data-hl-id="${h.id}"]`)) return;
+      wrapTextInRoot(el, h.text.trim(), h.color || "gold", h.id);
+    });
+  }
+
+  // Wrap the first occurrence of text across the preview's DOM (tolerates
+  // nested links/spans), one mark per affected text node.
+  function wrapTextInRoot(root, needle, color, id) {
+    needle = String(needle || "").trim();
+    if (!needle || !root) return false;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes = []; let full = "", n;
+    while ((n = walker.nextNode())) { nodes.push({ node: n, start: full.length }); full += n.nodeValue; }
+    const idx = full.indexOf(needle);
+    if (idx < 0) return false;
+    const end = idx + needle.length;
+    let wrapped = false;
+    nodes.filter((x) => x.start < end && x.start + x.node.nodeValue.length > idx).forEach(({ node, start }) => {
+      const s = Math.max(0, idx - start);
+      const e = Math.min(node.nodeValue.length, end - start);
+      if (e <= s) return;
+      try {
+        const range = document.createRange();
+        range.setStart(node, s); range.setEnd(node, e);
+        const mark = document.createElement("mark");
+        mark.className = "hl-" + color;
+        mark.dataset.hlId = id;
+        range.surroundContents(mark);
+        wrapped = true;
+      } catch {}
+    });
+    return wrapped;
+  }
+
+  // ── Notebook context actions (right-click; no extra toolbar) ──
+  function notebookSelection() {
+    const editor = document.getElementById("nb-doc-editor");
+    if (!editor || document.activeElement !== editor) return "";
+    try { return editor.value.slice(editor.selectionStart, editor.selectionEnd); } catch { return ""; }
+  }
+
+  function refFromNotebookContext() {
+    const sel = notebookSelection().trim();
+    if (sel) { const p = parseRef(sel); if (p?.book) return sel; }
+    const editor = document.getElementById("nb-doc-editor");
+    if (!editor) return null;
+    const upto = editor.value.slice(0, editor.selectionStart ?? 0);
+    const line = upto.slice(upto.lastIndexOf("\n") + 1, (editor.value.indexOf("\n", editor.selectionStart ?? 0) + 1) || undefined).trim();
+    const p = parseRef(line);
+    return p?.book ? line : null;
+  }
+
+  function onNotebookContextMenu(e) {
+    e.preventDefault();
+    const editor = document.getElementById("nb-doc-editor");
+    editor?.focus();
+    const menu = document.getElementById("nb-ctx");
+    if (!menu) return;
+    const ref = refFromNotebookContext();
+    nbCtxRef = ref;
+    menu.querySelector('[data-nb-ctx="embed"]').disabled = !ref;
+    menu.querySelector('[data-nb-ctx="ref"]').disabled = !ref;
+    menu.style.left = Math.min(e.clientX, window.innerWidth - 220) + "px";
+    menu.style.top = Math.min(e.clientY, window.innerHeight - 200) + "px";
+    menu.classList.remove("hidden");
+  }
+
+  function hideNotebookContext() { document.getElementById("nb-ctx")?.classList.add("hidden"); }
+
+  function bindNotebookContextMenu() {
+    const menu = document.getElementById("nb-ctx");
+    if (!menu || menu.dataset.bound) return;
+    menu.dataset.bound = "1";
+    menu.querySelectorAll("[data-nb-ctx]").forEach((btn) => btn.addEventListener("click", () => {
+      const action = btn.dataset.nbCtx;
+      hideNotebookContext();
+      const sel = notebookSelection().trim();
+      if (action === "embed") embedVerseInNotebook(nbCtxRef);
+      else if (action === "ref") { if (nbCtxRef) openScriptureRef(nbCtxRef); }
+      else if (action === "ask") askLeviAboutNotebook(sel);
+      else if (action === "recall") sendSelectionToRecall(sel);
+      else if (action === "highlight") highlightInNotebook(sel);
+      else if (action === "copy") { if (sel) { navigator.clipboard?.writeText(sel).catch(() => fallbackCopy(sel)); toast("Copied"); } }
+    }));
+    document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#nb-ctx")) hideNotebookContext(); });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideNotebookContext(); });
+  }
+
+  function insertIntoNotebook(text) {
+    const editor = document.getElementById("nb-doc-editor");
     if (!editor) return;
-    const tagMap = { "nb-focus-tag-ask": "[ask]", "nb-focus-tag-crossref": "[cross ref]", "nb-focus-tag-study": "[study]", "nb-focus-tag-private": "[private]" };
-    const tag = tagMap[btnId];
-    if (!tag) return;
-    const start = editor.selectionStart, end = editor.selectionEnd, text = editor.value;
-    editor.value = text.slice(0, start) + tag + " " + text.slice(end);
-    editor.selectionStart = editor.selectionEnd = start + tag.length + 1;
+    const start = editor.selectionStart ?? editor.value.length;
+    const end = editor.selectionEnd ?? start;
+    editor.value = editor.value.slice(0, start) + text + editor.value.slice(end);
+    editor.selectionStart = editor.selectionEnd = start + text.length;
     editor.focus();
-    app.entryDirty = true;
+    scheduleNotebookSave();
+    updateNbCounts();
   }
 
-  function openNotebookEntry(nbId, entryIdx) {
-    const nb = app.notebooks.find((n) => n.id === nbId);
-    if (!nb || !nb.notes?.[entryIdx]) return;
-    app.activeNotebook = nbId;
-    app.activeEntryIdx = entryIdx;
-    const text = typeof nb.notes[entryIdx] === "string" ? nb.notes[entryIdx] : nb.notes[entryIdx].text || "";
-    const title = document.getElementById("nb-focus-title");
-    const editor = document.getElementById("nb-focus-editor");
-    if (title) title.textContent = nb.title || nbId;
-    if (editor) editor.value = text;
-    focus.setFocus("notebook", { nbId, entryIdx });
+  function embedVerseInNotebook(ref) {
+    if (!ref) { toast("Select a reference like John 1:1"); return; }
+    const p = parseRef(ref);
+    const txt = verseTextForRef(ref);
+    if (!p?.book) { toast("Not a reference"); return; }
+    const label = `${p.book} ${p.chapter}:${p.verse}${p.verseEnd ? `-${p.verseEnd}` : ""}`;
+    const block = txt ? `\n> ${txt}\n> — ${label}\n\n` : `\n${label}\n\n`;
+    insertIntoNotebook(block);
+    setNotebookMode("read");
+  }
+
+  function openScriptureRef(ref) {
+    const p = parseRef(ref);
+    if (!p?.book) { toast("Reference not found"); return; }
+    const search = document.getElementById("reader-search");
+    if (search) search.value = ref;
+    focus.setFocus("scripture");
+    handleReaderEnter();
+  }
+
+  function openLeviWithPrompt(text) {
+    const right = document.getElementById("read-right");
+    if (right) {
+      right.classList.remove("hidden");
+      right.querySelector('.panel-tab[data-panel="chat"]')?.click();
+      updateEnrichToggle();
+    }
+    const input = document.getElementById(right ? "rlevi-input" : "levi-input");
+    if (input) { input.value = text; input.focus(); input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 160) + "px"; }
+    toast("Levi is ready — press Enter to send");
+  }
+
+  function askLeviAboutNotebook(selection) {
+    const nb = activeNotebook();
+    if (!nb) return;
+    if (notebookPrivate(nb)) { toast("This notebook is private — Levi will not read it"); return; }
+    const body = document.getElementById("nb-doc-editor")?.value || notebookBody(nb);
+    const text = (selection || body).trim().slice(0, 4000);
+    if (!text) { toast("Nothing to ask about"); return; }
+    const prompt = `From my notebook “${nb.title || "Untitled"}”${selection ? " (selected passage)" : ""}:\n\n${text}\n\nWhat should I notice here?`;
+    openLeviWithPrompt(prompt);
+  }
+
+  async function sendSelectionToRecall(selection) {
+    const nb = activeNotebook();
+    if (!nb) return;
+    const text = (selection || notebookBody(nb)).trim();
+    if (!text) { toast("Nothing to save"); return; }
+    try {
+      const rec = await window.RitualData.createFlashcard({
+        kind: "note",
+        front: nb.title || "Notebook",
+        back: text.slice(0, 1200),
+        sourceRef: `Note: ${nb.title || "Untitled"}`,
+        tags: ["note"],
+      });
+      app.flashcards.unshift(rec);
+      renderRecallCards();
+      toast("Saved to Recall");
+    } catch (err) { toast(err.message || "Failed — sign in first"); }
+  }
+
+  async function sendNotebookToRecall() {
+    const nb = activeNotebook();
+    if (!nb) return;
+    await saveNotebookDoc(true);
+    await sendSelectionToRecall("");
+  }
+
+  async function highlightInNotebook(selection) {
+    const nb = activeNotebook();
+    if (!nb) return;
+    const text = (selection || notebookSelection()).trim();
+    if (!text) { toast("Select text to highlight"); return; }
+    const id = crypto.randomUUID ? crypto.randomUUID() : "hl-" + Date.now();
+    const hl = { id, ref: notebookRef(nb), targetRef: notebookRef(nb), text, color: "gold", tags: ["note"], note: "", createdAt: Date.now() };
+    app.highlights.push(hl);
+    if (window.RitualData?.ready) window.RitualData.createHighlight({ id, ref: hl.ref, text, color: hl.color, tags: hl.tags, note: "" }).catch(() => {});
+    renderRecallHighlights();
+    setNotebookMode("read");
+    toast("Highlighted — feeds Recall");
+  }
+
+  // ── Highlight note (a highlight IS a note) ──────────────────
+  function bindNotebookHighlightNote() {
+    const note = document.getElementById("hl-note");
+    if (!note || note.dataset.bound) return;
+    note.dataset.bound = "1";
+    let timer = null;
+    const persist = () => {
+      const hl = hlEditId ? hlById(hlEditId) : null;
+      if (!hl) return;
+      hl.note = note.value;
+      if (window.RitualData?.ready) window.RitualData.updateHighlight(hl.id, { note: hl.note }).catch(() => {});
+    };
+    note.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(persist, 700); });
+    note.addEventListener("blur", persist);
   }
 
   // ── RECALL SUB-TABS ─────────────────────────────────────────
@@ -1536,7 +1897,7 @@
       loadCollection("quizzes", "/api/quizzes"),
       loadCollection("decks", "/api/decks"),
     ]);
-    renderNotebookSelect();
+    renderNotebookList();
     renderRecallWords();
     renderRecallCards();
     renderRecallHighlights();
@@ -1617,12 +1978,24 @@
     if (!app.highlights.length) { el.innerHTML = '<div class="levi-empty">No highlights yet.</div>'; return; }
     el.innerHTML = app.highlights.map((h) => {
       const tg = (h.tags || []).map((t) => `<span class="nb-entry-tag">${esc(t)}</span>`).join("");
-      return `<div class="recall-card" style="border-left:3px solid ${esc(h.color || "gold")}">
+      const noteRef = String(h.ref || "").startsWith("Note: ");
+      return `<div class="recall-card ${noteRef ? "recall-card-note-link" : ""}" ${noteRef ? `data-note-ref="${esc(h.ref)}"` : ""} style="border-left:3px solid ${esc(h.color || "gold")}">
         <div class="recall-card-kicker">${esc(h.targetRef || h.ref || "")}${tg ? `<span class="recall-card-tags">${tg}</span>` : ""}</div>
         <div class="recall-card-body">${esc(h.text || "")}</div>
+        ${h.note ? `<div class="recall-card-note">${esc(h.note)}</div>` : ""}
       </div>`;
     }).join("");
   }
+
+  // Clicking a note-highlight opens its notebook.
+  document.addEventListener("click", (e) => {
+    const card = e.target.closest("[data-note-ref]");
+    if (!card) return;
+    const title = card.dataset.noteRef.replace(/^Note:\s*/, "");
+    const nb = (app.notebooks || []).find((n) => (n.title || "") === title);
+    if (nb) openNotebook(nb.id);
+    else toast("Notebook not found");
+  });
 
   // ── RECALL: decks (deck builder + management) ──────────────────────────
   function renderRecallDecks() {
@@ -2641,7 +3014,7 @@
   function hlById(id) { return app.highlights.find((h) => h.id === id); }
 
   function setMarkColor(id, color) {
-    document.querySelectorAll(`.verse-body mark[data-hl-id="${id}"], .ilb-word[data-hl-id="${id}"], .iw-float[data-hl-id="${id}"]`).forEach((m) => {
+    document.querySelectorAll(`.verse-body mark[data-hl-id="${id}"], .ilb-word[data-hl-id="${id}"], .iw-float[data-hl-id="${id}"], .nb-doc-preview mark[data-hl-id="${id}"]`).forEach((m) => {
       m.classList.forEach((c) => { if (c.startsWith("hl-")) m.classList.remove(c); });
       m.classList.add("hl-" + color);
     });
@@ -2652,7 +3025,7 @@
       const p = m.parentNode;
       if (p) { p.replaceChild(document.createTextNode(m.textContent), m); p.normalize(); }
     });
-    document.querySelectorAll(`.ilb-word[data-hl-id="${id}"], .iw-float[data-hl-id="${id}"]`).forEach((w) => {
+    document.querySelectorAll(`.ilb-word[data-hl-id="${id}"], .iw-float[data-hl-id="${id}"], .nb-doc-preview mark[data-hl-id="${id}"]`).forEach((w) => {
       w.classList.forEach((c) => { if (c.startsWith("hl-")) w.classList.remove(c); });
       delete w.dataset.hlId;
     });
@@ -2862,6 +3235,13 @@
       tagsInp.value = "";
       tagsInp.dataset.editing = "";
     }
+    // The highlight's note expands here — clicking a mark reopens it.
+    const note = document.getElementById("hl-note");
+    if (note) {
+      note.classList.toggle("hidden", !hl);
+      if (hl && note.dataset.editing !== hl.id) { note.value = hl.note || ""; note.dataset.editing = hl.id; }
+      else if (!hl) { note.value = ""; note.dataset.editing = ""; }
+    }
   }
 
   function positionBarNear(el) {
@@ -2885,6 +3265,8 @@
     if (!bar) return;
     const tagsInp = document.getElementById("hl-tags");
     if (tagsInp) { tagsInp.value = ""; tagsInp.dataset.editing = ""; }
+    const noteInp = document.getElementById("hl-note");
+    if (noteInp) { noteInp.value = ""; noteInp.dataset.editing = ""; noteInp.classList.add("hidden"); }
     bar.querySelectorAll(".hl-swatch").forEach((s) => s.classList.remove("active"));
     document.getElementById("hl-delete")?.classList.add("hidden");
     bar.style.visibility = "hidden";
@@ -2912,6 +3294,8 @@
     hlEditId = null;
     const tagsInp = document.getElementById("hl-tags");
     if (tagsInp) tagsInp.dataset.editing = "";
+    const noteInp = document.getElementById("hl-note");
+    if (noteInp) { noteInp.value = ""; noteInp.dataset.editing = ""; noteInp.classList.add("hidden"); }
   }
 
   function bindHighlightBar() {
@@ -2932,7 +3316,7 @@
         if (hl) {
           hl.color = color;
           setMarkColor(hlEditId, color);
-          if (window.RitualData?.ready) window.RitualData.updateHighlight(hlEditId, { color, tags: hl.tags }).catch(() => {});
+          if (window.RitualData?.ready) window.RitualData.updateHighlight(hlEditId, { color, tags: hl.tags, note: hl.note }).catch(() => {});
           renderHighlightBarState();
           renderRecallHighlights();
         }
@@ -2970,6 +3354,7 @@
       app.highlights = app.highlights.filter((h) => h.id !== hlEditId);
       if (window.RitualData?.ready) window.RitualData.deleteHighlight(hlEditId).catch(() => {});
       renderRecallHighlights();
+      if (app.activeNotebook && focus.type === "notebook" && !document.getElementById("nb-doc-preview")?.classList.contains("hidden")) renderNotebookPreview();
       toast("Highlight removed");
       hideHighlightBar();
     });
@@ -2981,7 +3366,7 @@
         const hl = hlById(hlEditId);
         if (!hl) return;
         hl.tags = readTags();
-        if (window.RitualData?.ready) window.RitualData.updateHighlight(hlEditId, { color: hl.color, tags: hl.tags }).catch(() => {});
+        if (window.RitualData?.ready) window.RitualData.updateHighlight(hlEditId, { color: hl.color, tags: hl.tags, note: hl.note }).catch(() => {});
         renderRecallHighlights();
       };
       tagsInp.addEventListener("keydown", (e) => { if (e.key === "Enter") { saveTags(); hideHighlightBar(); } });

@@ -23,6 +23,8 @@
         description: column.text,
         tags: column.text,
         notes: column.text,
+        body: column.text,
+        is_private: column.integer,
         created_at: column.text,
         updated_at: column.text,
       }),
@@ -44,6 +46,7 @@
         text: column.text,
         color: column.text,
         tags: column.text,
+        note: column.text,
         created_at: column.text,
       }),
       tags: new Table({

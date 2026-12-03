@@ -8,7 +8,7 @@
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
     <link rel="preload" as="image" href="media/levi-seraph.png?v=20261126">
     <link rel="manifest" href="manifest.webmanifest">
-    <link rel="stylesheet" href="style.css?v=20261203c">
+    <link rel="stylesheet" href="style.css?v=20261203e">
   </head>
   <body class="panel-closed">
 
@@ -89,9 +89,17 @@
         <div id="panel-studies-list" class="panel-list"></div>
       </div>
 
-      <!-- NOTEBOOK TAB: coming soon -->
+      <!-- NOTEBOOK TAB: continuous documents + search -->
       <div id="panel-notebook" class="panel-content" data-panel="notebook">
-        <div class="panel-coming-soon">Coming soon. Thank you for your support</div>
+        <div class="panel-section-header">
+          <span class="panel-section-title">Notebooks</span>
+          <button class="panel-move-btn" type="button" data-focus="notebook">Move to center</button>
+        </div>
+        <div class="nb-panel-tools">
+          <input id="nb-search" class="panel-search-input" type="text" placeholder="Search notebooks…" autocomplete="off" spellcheck="false">
+          <button id="nb-new" class="nb-action-btn" type="button">New</button>
+        </div>
+        <div id="nb-list" class="nb-list"></div>
       </div>
 
       <!-- RECALL TAB: coming soon -->
@@ -278,23 +286,30 @@
           </div>
         </div>
 
-        <!-- Notebook entry focus -->
+        <!-- Notebook document focus (continuous markdown, references, notes) -->
         <div id="focus-notebook" class="focus-content" data-focus="notebook">
-          <div class="nb-focus-inner">
-            <div class="nb-focus-header">
-              <h2 id="nb-focus-title" class="nb-focus-title">Notebook</h2>
+          <div class="nb-doc">
+            <div class="nb-doc-head">
+              <input id="nb-doc-title" class="nb-doc-title" type="text" placeholder="Untitled notebook" spellcheck="false" aria-label="Notebook title">
+              <span id="nb-doc-meta" class="nb-doc-meta"></span>
+              <div class="nb-doc-actions">
+                <div class="nb-mode-seg" role="group" aria-label="Notebook mode">
+                  <button id="nb-mode-write" class="nb-mode-btn active" type="button">Write</button>
+                  <button id="nb-mode-read" class="nb-mode-btn" type="button">Read</button>
+                </div>
+                <button id="nb-doc-private" class="nb-action-btn nb-private-btn" type="button" title="Private notebooks are never sent to Levi">Private</button>
+                <button id="nb-doc-recall" class="nb-action-btn" type="button" title="Save this notebook to Recall">To Recall</button>
+                <button id="nb-doc-copy" class="nb-action-btn" type="button">Copy MD</button>
+                <button id="nb-doc-delete" class="nb-action-btn danger" type="button">Delete</button>
+              </div>
             </div>
-            <div class="nb-entry-actions">
-              <button id="nb-focus-tag-ask" class="nb-tag-btn" type="button" title="Tag as ask">Ask</button>
-              <button id="nb-focus-tag-crossref" class="nb-tag-btn" type="button" title="Tag as cross ref">Cross ref</button>
-              <button id="nb-focus-tag-study" class="nb-tag-btn" type="button" title="Tag as study">Study</button>
-              <button id="nb-focus-tag-private" class="nb-tag-btn private" type="button" title="Tag as private (never sent to AI)">Private</button>
+            <div class="nb-doc-body">
+              <textarea id="nb-doc-editor" class="nb-doc-editor" placeholder="Write in Markdown. Right-click for references, embeds, Levi, and Recall.&#10;&#10;Try:  John 1:1  or  [[John 1:1]]  or  #tag" spellcheck="false"></textarea>
+              <div id="nb-doc-preview" class="nb-doc-preview hidden"></div>
             </div>
-            <textarea id="nb-focus-editor" class="nb-focus-editor" placeholder="Write a note... [ask] [cross ref] [study] [private]" spellcheck="false"></textarea>
-            <div class="nb-focus-footer">
-              <button id="nb-focus-save" class="nb-action-btn" type="button">Save</button>
-              <button id="nb-focus-delete" class="nb-action-btn danger" type="button">Delete</button>
-              <span id="nb-focus-save-status" class="nb-save-status"></span>
+            <div class="nb-doc-footer">
+              <span id="nb-doc-status" class="nb-doc-status"></span>
+              <span id="nb-doc-counts" class="nb-doc-counts"></span>
             </div>
           </div>
         </div>
@@ -437,17 +452,28 @@
 
     <!-- Floating highlight toolbar (shown over a reader text selection) -->
     <div id="highlight-bar" class="highlight-bar hidden" role="toolbar" aria-label="Highlight selection">
-      <span class="hl-label">Highlight</span>
-      <button type="button" class="hl-swatch" data-color="gold" title="Gold" aria-label="Gold"></button>
-      <button type="button" class="hl-swatch" data-color="blue" title="Blue" aria-label="Blue"></button>
-      <button type="button" class="hl-swatch" data-color="violet" title="Violet" aria-label="Violet"></button>
-      <button type="button" class="hl-swatch" data-color="green" title="Green" aria-label="Green"></button>
-      <button type="button" class="hl-swatch" data-color="red" title="Red" aria-label="Red"></button>
-      <input id="hl-tags" class="hl-tags" type="text" placeholder="tags (comma separated)" aria-label="Highlight tags" spellcheck="false">
-      <button type="button" id="hl-ask" class="hl-btn hl-ask" title="Ask Levi about this passage">Ask Levi</button>
-      <button type="button" id="hl-copy" class="hl-btn" title="Copy selection">Copy</button>
-      <button type="button" id="hl-delete" class="hl-btn hl-delete hidden" title="Remove highlight">Delete</button>
-      <button type="button" id="hl-dismiss" class="hl-btn hl-dismiss" aria-label="Dismiss">&#215;</button>
+      <div class="hl-row">
+        <span class="hl-label">Highlight</span>
+        <button type="button" class="hl-swatch" data-color="gold" title="Gold" aria-label="Gold"></button>
+        <button type="button" class="hl-swatch" data-color="blue" title="Blue" aria-label="Blue"></button>
+        <button type="button" class="hl-swatch" data-color="violet" title="Violet" aria-label="Violet"></button>
+        <button type="button" class="hl-swatch" data-color="green" title="Green" aria-label="Green"></button>
+        <button type="button" class="hl-swatch" data-color="red" title="Red" aria-label="Red"></button>
+        <input id="hl-tags" class="hl-tags" type="text" placeholder="tags (comma separated)" aria-label="Highlight tags" spellcheck="false">
+        <button type="button" id="hl-ask" class="hl-btn hl-ask" title="Ask Levi about this passage">Ask Levi</button>
+        <button type="button" id="hl-copy" class="hl-btn" title="Copy selection">Copy</button>
+        <button type="button" id="hl-delete" class="hl-btn hl-delete hidden" title="Remove highlight">Delete</button>
+        <button type="button" id="hl-dismiss" class="hl-btn hl-dismiss" aria-label="Dismiss">&#215;</button>
+      </div>
+      <textarea id="hl-note" class="hl-note hidden" rows="2" placeholder="Note — clicks back here any time" aria-label="Highlight note" spellcheck="false"></textarea>
+    </div>
+    <div id="nb-ctx" class="nb-ctx hidden" role="menu" aria-label="Notebook actions">
+      <button type="button" data-nb-ctx="embed">Embed verse</button>
+      <button type="button" data-nb-ctx="ref">Open reference</button>
+      <button type="button" data-nb-ctx="ask">Ask Levi about selection</button>
+      <button type="button" data-nb-ctx="recall">Send selection to Recall</button>
+      <button type="button" data-nb-ctx="highlight">Highlight in note</button>
+      <button type="button" data-nb-ctx="copy">Copy</button>
     </div>
     <script>window.RITUAL_API_BASES = [];</script>
     <script src="vendor/butterchurn.min.js"></script>
@@ -472,9 +498,9 @@
       document.dispatchEvent(new CustomEvent("ritual-powersync-lib", {}));
     </script>
     <script src="powersync-config.js?v=20261124e"></script>
-    <script src="powersync.js?v=20261202c"></script>
-    <script src="data-layer.js?v=20261203c"></script>
-    <script src="ritual.js?v=20261203d"></script>
+    <script src="powersync.js?v=20261203e"></script>
+    <script src="data-layer.js?v=20261203e"></script>
+    <script src="ritual.js?v=20261203e"></script>
     <div id="memorial" class="memorial">In loving memory of Levi Graham</div>
   </body>
 </html>
