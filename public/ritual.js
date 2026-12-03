@@ -1547,11 +1547,16 @@
   }
 
   async function loadCollection(key, path) {
-    // PowerSync-backed local reads (instant); API fallback for the rest.
+    // PowerSync-backed local reads (instant). These tables have no legacy
+    // JSON API anymore — when sync isn't connected (signed out), stay empty.
     const tableMap = { notebooks: "notebooks", flashcards: "flashcards", highlights: "highlights", tags: "tags", decks: "decks" };
     const table = tableMap[key];
-    if (table && window.RitualData?.ready) {
-      try { app[key] = await window.RitualData.listAll(table); return; } catch { app[key] = []; return; }
+    if (table) {
+      if (window.RitualData?.ready) {
+        try { app[key] = await window.RitualData.listAll(table); return; } catch { app[key] = []; return; }
+      }
+      app[key] = [];
+      return;
     }
     try { const d = await apiJson(path); app[key] = Array.isArray(d) ? d : []; } catch { app[key] = []; }
   }
