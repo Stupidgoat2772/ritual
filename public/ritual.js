@@ -850,8 +850,11 @@
     });
 
     // Levi is active (relay pulses) → surface his panel. Only when the right
-    // pane is CLOSED, so we never yank the user off whatever they're reading.
+    // pane is CLOSED (never yank the user) and only after the page's initial
+    // event burst settles — otherwise the live relay feed opens it on load.
+    const PA_BOOT = Date.now();
     document.addEventListener("ritual-relay-activity", () => {
+      if (Date.now() - PA_BOOT < 8000) return;
       const right = document.getElementById("read-right");
       if (!right || !right.classList.contains("hidden")) return;
       right.classList.remove("hidden");
@@ -860,6 +863,7 @@
         bar.querySelectorAll(".panel-tab").forEach((x) => x.classList.toggle("active", x.dataset.panel === "chat"));
         right.querySelectorAll(":scope > .panel-content").forEach((c) => c.classList.toggle("active", c.dataset.panel === "chat"));
       }
+      updateEnrichToggle(); // sync body.enrich-open + pull-tab arrow — the layout state the user saw missing
     });
   }
 
