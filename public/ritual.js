@@ -61,6 +61,9 @@
     focus: { type: "scripture", data: null },
     // Recall add-search filters (transient UI state)
     recallSearch: { highlights: "", flashcards: "" },
+    // Side-panel note views (which note each panel is reading) + searches
+    notePanel: { left: null, right: null },
+    notePanelQuery: { left: "", right: "" },
   };
 
   // ── MASTER CONFIG ───────────────────────────────────────────
@@ -144,7 +147,7 @@
           const nb = app.notebooks.find((n) => n.id === app.activeNotebook) || app.notebooks[0];
           if (nb) openNotebook(nb.id);
           else if (window.RitualData?.ready) createNewNotebook();
-          else toast("Sign in to create notebooks");
+          else toast("Sign in to create notes");
         }
         else if (kind === "recall") { focus.setFocus("recall"); renderRecallDecks(); }
         else if (kind === "studies") { focus.setFocus("studies"); openStudiesGraph(); }
@@ -229,12 +232,12 @@
         h += `<div class="ilb-words">`;
         words.forEach((w, wi) => {
           const sn = w.strongs || "", gl = w.gloss || "", xl = w.translit || "", sf = w.surface || "";
-          h += `<button type="button" class="ilb-word" data-verse="${vn}" data-word="${wi}" title="${esc(gl || sn)}">` +
+          h += `<div class="ilb-word" role="button" tabindex="0" data-verse="${vn}" data-word="${wi}" title="${esc(gl || sn)}">` +
                `<span class="ilb-surface">${esc(sf)}</span>` +
                (xl ? `<span class="ilb-translit">${esc(xl)}</span>` : "") +
                (gl ? `<span class="ilb-gloss">${esc(gl)}</span>` : "") +
                (sn ? `<span class="ilb-strongs">${esc(sn)}</span>` : "") +
-               `</button>`;
+               `</div>`;
         });
         h += `</div><div class="ilb-word-detail" id="ilb-detail-${vn}" hidden></div>`;
       }
@@ -242,7 +245,14 @@
     });
     list.innerHTML = h;
     list.querySelectorAll(".ilb-word").forEach((btn) => {
-      btn.addEventListener("click", () => toggleInterlinearWord(btn, byVerse));
+      btn.addEventListener("click", () => {
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed && sel.toString().trim()) return; // selecting, not opening
+        toggleInterlinearWord(btn, byVerse);
+      });
+      btn.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleInterlinearWord(btn, byVerse); }
+      });
     });
     list.querySelectorAll("[data-ask-verse]").forEach((b) => {
       b.addEventListener("click", () => askIlbVerse(b.dataset.askVerse));
@@ -923,14 +933,11 @@
 
   // ── FOCUS MOVE BUTTONS ────────────────────────────────────
   function bindFocusMoveButtons() {
-    // Real buttons only. The focus-content containers carry data-focus too —
-    // binding them made every click inside a document re-assert focus and
-    // stomp cross-panel navigation (e.g. notebook reference clicks).
-    document.querySelectorAll("button[data-focus]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const type = btn.dataset.focus;
-        if (type) focus.setFocus(type);
-      });
+    // Delegated so side-panel buttons rendered later still work. Only real
+    // buttons count — the focus-content containers carry data-focus too.
+    document.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-focus]");
+      if (btn?.dataset.focus) focus.setFocus(btn.dataset.focus);
     });
   }
 
@@ -1347,8 +1354,9 @@
   function activeNotebook() { return app.notebooks.find((n) => n.id === app.activeNotebook) || null; }
 
   function bindNotebookEditor() {
-    document.getElementById("nb-new")?.addEventListener("click", createNewNotebook);
-    document.getElementById("nb-search")?.addEventListener("input", () => renderNotebookList());
+    document.getElementById("nb-doc-select")?.addEventListener("change", (e) => {
+      if (e.target.value) openNotebook(e.target.value);
+    });
 
     const title = document.getElementById("nb-doc-title");
     if (title) title.addEventListener("input", () => { scheduleNotebookSave(); renderNbMeta(); });
@@ -1377,50 +1385,127 @@
         const nbLink = e.target.closest("[data-nb-title]");
         if (nbLink) {
           const target = (app.notebooks || []).find((n) => (n.title || "") === nbLink.dataset.nbTitle);
-          if (target) openNotebook(target.id); else toast("Notebook not found");
+          if (target) openNotebook(target.id); else toast("Note not found");
           return;
         }
         const refEl = e.target.closest("[data-nb-ref]");
-        if (refEl) { openScriptureRef(refEl.dataset.nbRef); return; }
+        if (refEl) { openScriptureRef(refEl.dataset.nbRef, "center"); return; }
         const mark = e.target.closest("mark[data-hl-id]");
         if (mark) { const h = hlById(mark.dataset.hlId); if (h) showHighlightEdit(h); }
       });
     }
 
+    bindNotePanel("left");
+    bindNotePanel("right");
     bindNotebookContextMenu();
     bindNotebookHighlightNote();
+    renderNotePanels();
   }
 
-  function renderNotebookList() {
-    const el = document.getElementById("nb-list");
-    if (!el) return;
-    const q = (document.getElementById("nb-search")?.value || "").trim().toLowerCase();
-    const list = (app.notebooks || []).filter((nb) => {
-      if (!q) return true;
-      return `${nb.title || ""}\n${notebookBody(nb)}`.toLowerCase().includes(q);
+  // ── Notes in the side panels (list ⇄ read view) ─────────────
+  function bindNotePanel(side) {
+    const el = document.getElementById(`nb-panel-${side}`);
+    if (!el || el.dataset.bound) return;
+    el.dataset.bound = "1";
+    el.addEventListener("input", (e) => {
+      const input = e.target.closest("[data-note-search]");
+      if (!input) return;
+      app.notePanelQuery[side] = input.value;
+      renderNotePanel(side, true);
     });
-    if (!list.length) {
-      el.innerHTML = `<div class="nb-panel-empty">${q ? "No notebooks match." : "No notebooks yet. Create one and start writing."}</div>`;
+    el.addEventListener("click", (e) => {
+      const open = e.target.closest("[data-note-open]");
+      const back = e.target.closest("[data-note-back]");
+      const center = e.target.closest("[data-note-center]");
+      const fresh = e.target.closest("[data-note-new]");
+      const ref = e.target.closest("[data-nb-ref]");
+      const nbl = e.target.closest("[data-nb-title]");
+      const mark = e.target.closest("mark[data-hl-id]");
+      if (open) { app.notePanel[side] = open.dataset.noteOpen; renderNotePanel(side); }
+      else if (back) { app.notePanel[side] = null; renderNotePanel(side); }
+      else if (center) { openNotebook(center.dataset.noteCenter); }
+      else if (fresh) { createNewNotebook(); }
+      else if (ref) { openScriptureRef(ref.dataset.nbRef, side); }
+      else if (nbl) {
+        const target = (app.notebooks || []).find((n) => (n.title || "") === nbl.dataset.nbTitle);
+        if (target) { app.notePanel[side] = target.id; renderNotePanel(side); }
+        else toast("Note not found");
+      } else if (mark) { const h = hlById(mark.dataset.hlId); if (h) showHighlightEdit(h); }
+    });
+  }
+
+  function renderNotePanels() {
+    renderNotePanel("left");
+    renderNotePanel("right");
+    renderNbPicker();
+  }
+
+  function renderNotePanel(side, keepSearchFocus) {
+    const el = document.getElementById(`nb-panel-${side}`);
+    if (!el) return;
+    const viewId = app.notePanel[side];
+    const nb = viewId ? (app.notebooks || []).find((n) => n.id === viewId) : null;
+    if (nb) {
+      const body = notebookBody(nb);
+      el.innerHTML = `
+        <div class="panel-section-header nb-panel-head">
+          <button class="nb-action-btn" data-note-back type="button">&larr; Notes</button>
+          <span class="panel-section-title nb-panel-title">${notebookPrivate(nb) ? '<span class="nb-lock">&#128274;</span>' : ""}${esc(nb.title || "Untitled note")}</span>
+          <button class="nb-action-btn" data-note-center="${esc(nb.id)}" type="button">Open</button>
+        </div>
+        <div class="nb-panel-note">${body.trim() ? mdToHtml(body) : '<p class="nb-preview-empty">Empty note.</p>'}</div>`;
+      const doc = el.querySelector(".nb-panel-note");
+      if (doc) {
+        (app.highlights || []).filter((h) => h.ref === notebookRef(nb) && (h.text || "").trim()).forEach((h) => {
+          wrapTextInRoot(doc, h.text.trim(), h.color || "gold", h.id);
+        });
+      }
       return;
     }
-    el.innerHTML = list.map((nb) => {
-      const body = notebookBody(nb).replace(/[#>*_`\[\]]/g, "").replace(/\s+/g, " ").trim();
+
+    const q = String(app.notePanelQuery[side] || "").trim().toLowerCase();
+    const list = (app.notebooks || []).filter((n) => !q || `${n.title || ""}\n${notebookBody(n)}`.toLowerCase().includes(q));
+    const rows = list.map((n) => {
+      const body = notebookBody(n).replace(/[#>*_`\[\]]/g, "").replace(/\s+/g, " ").trim();
       const cut = q ? body.toLowerCase().indexOf(q) : 0;
-      const snippet = body.slice(Math.max(0, cut - 30), Math.max(0, cut - 30) + 110);
-      const tags = (nb.tags || []).map((t) => `<span class="nb-entry-tag">${esc(t)}</span>`).join("");
-      return `<div class="nb-list-item ${nb.id === app.activeNotebook ? "active" : ""}" data-nb-open="${esc(nb.id)}">
-        <div class="nb-list-title">${notebookPrivate(nb) ? '<span class="nb-lock" title="Private">&#128274;</span>' : ""}${esc(nb.title || "Untitled notebook")}</div>
+      const snippet = body.slice(Math.max(0, cut - 24), Math.max(0, cut - 24) + 96);
+      return `<div class="nb-list-item ${n.id === app.activeNotebook ? "active" : ""}" data-note-open="${esc(n.id)}">
+        <div class="nb-list-title">${notebookPrivate(n) ? '<span class="nb-lock" title="Private">&#128274;</span>' : ""}${esc(n.title || "Untitled note")}</div>
         <div class="nb-list-snippet">${esc(snippet) || "<em>empty</em>"}</div>
-        ${tags ? `<div class="nb-entry-tags">${tags}</div>` : ""}
       </div>`;
     }).join("");
-    el.querySelectorAll("[data-nb-open]").forEach((row) => row.addEventListener("click", () => openNotebook(row.dataset.nbOpen)));
+    el.innerHTML = `
+      <div class="panel-section-header">
+        <span class="panel-section-title">Notes</span>
+        <button class="panel-move-btn" type="button" data-focus="notebook">Move to center</button>
+      </div>
+      <div class="nb-panel-tools">
+        <input class="panel-search-input" data-note-search type="text" placeholder="Search notes…" value="${esc(app.notePanelQuery[side] || "")}" autocomplete="off" spellcheck="false">
+        <button class="nb-action-btn" data-note-new type="button">New</button>
+      </div>
+      <div class="nb-list">${rows || `<div class="nb-panel-empty">${q ? "No notes match." : "No notes yet. Create one."}</div>`}</div>`;
+    if (keepSearchFocus) {
+      const input = el.querySelector("[data-note-search]");
+      if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+    }
+  }
+
+  function renderNotebookList() { renderNotePanels(); }
+
+  function renderNbPicker() {
+    const sel = document.getElementById("nb-doc-select");
+    if (!sel) return;
+    const notes = app.notebooks || [];
+    sel.innerHTML = notes.length
+      ? notes.map((n) => `<option value="${esc(n.id)}">${esc(n.title || "Untitled note")}</option>`).join("")
+      : '<option value="">No notes</option>';
+    if (app.activeNotebook) sel.value = app.activeNotebook;
   }
 
   async function createNewNotebook() {
-    if (!window.RitualData?.ready) { toast("Sign in to create notebooks"); return; }
+    if (!window.RitualData?.ready) { toast("Sign in to create notes"); return; }
     try {
-      const record = await window.RitualData.createNotebook({ title: "Untitled notebook", body: "" });
+      const record = await window.RitualData.createNotebook({ title: "Untitled note", body: "" });
       app.notebooks.unshift(record);
       renderNotebookList();
       openNotebook(record.id);
@@ -1521,7 +1606,7 @@
   async function deleteActiveNotebook() {
     const nb = activeNotebook();
     if (!nb) return;
-    if (!confirm(`Delete notebook "${nb.title || "Untitled"}"?`)) return;
+    if (!confirm(`Delete note "${nb.title || "Untitled"}"?`)) return;
     try {
       if (window.RitualData?.ready) await window.RitualData.deleteNotebook(nb.id);
       app.notebooks = app.notebooks.filter((n) => n.id !== nb.id);
@@ -1530,7 +1615,7 @@
       document.getElementById("nb-doc-editor").value = "";
       renderNotebookList();
       focus.clearFocus();
-      toast("Notebook deleted");
+      toast("Note deleted");
     } catch (err) { toast(err.message || "Delete failed"); }
   }
 
@@ -1760,9 +1845,42 @@
     setNotebookMode("read");
   }
 
-  function openScriptureRef(ref) {
+  // Reference routing across panels: from the center document a ref opens in
+  // the LEFT panel; from either side panel it opens in the center reader.
+  function activatePanel(side, tab) {
+    const panel = document.getElementById(side === "left" ? "left-panel" : "read-right");
+    if (!panel) return false;
+    if (side === "left") {
+      panel.classList.remove("collapsed");
+      document.body.classList.remove("panel-closed");
+      const toggle = document.getElementById("panel-toggle");
+      if (toggle) toggle.textContent = "\u276E";
+    } else {
+      panel.classList.remove("hidden");
+    }
+    panel.querySelectorAll(".panel-tab").forEach((x) => x.classList.toggle("active", x.dataset.panel === tab));
+    panel.querySelectorAll(":scope > .panel-content").forEach((c) => c.classList.toggle("active", c.dataset.panel === tab));
+    if (side === "right") updateEnrichToggle();
+    return true;
+  }
+
+  function openRefInPanel(ref, side) {
+    const p = parseRef(ref);
+    if (!p?.book || !app.bible || app.bible instanceof Promise) return false;
+    if (!app.bible[p.book]?.[p.chapter]) return false;
+    activatePanel(side, "scripture");
+    app.book = p.book;
+    openPanelChapter(p.chapter);
+    const ch = document.getElementById(side === "left" ? "panel-reader-chapter" : "rpanel-reader-chapter");
+    const row = ch?.querySelector(`.verse-row[data-verse="${p.verse}"]`);
+    if (row) { row.classList.add("jumped"); row.scrollIntoView({ block: "center" }); setTimeout(() => row.classList.remove("jumped"), 2000); }
+    return true;
+  }
+
+  function openScriptureRef(ref, host) {
     const p = parseRef(ref);
     if (!p?.book) { toast("Reference not found"); return; }
+    if (host === "center" && openRefInPanel(ref, "left")) return;
     const search = document.getElementById("reader-search");
     if (search) search.value = ref;
     focus.setFocus("scripture");
@@ -3284,7 +3402,7 @@
     bar.style.visibility = "hidden";
     bar.classList.remove("hidden");
     renderHighlightBarState();
-    positionBarNear(document.querySelector(`.verse-body mark[data-hl-id="${hl.id}"]`) || bar);
+    positionBarNear(document.querySelector(`.verse-body mark[data-hl-id="${hl.id}"], .nb-doc-preview mark[data-hl-id="${hl.id}"], .nb-panel-note mark[data-hl-id="${hl.id}"]`) || bar);
     bar.style.visibility = "";
   }
 

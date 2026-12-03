@@ -9,21 +9,21 @@ _(nothing open)_
 _(nothing open)_
 
 #want - everything below this is a want
-- Word embeds inside notes (`[[H7225]]` → lexical popover).
-- Notebook-level tag editor (tags are read from inline `#tags` today).
-- Note-to-Levi retrieval across multiple notebooks (currently only the open document/selection, on explicit ask).
+- Notes handoff, remaining: word embeds (`[[H7225]]`), note/notebook embeds beyond links, multi-note Levi retrieval (explicit, private-aware).
+- Note-level tag editor (tags are inline `#tag` today).
 
 #questions
 what is SRS params? — the Anki-style scheduling knobs, per deck: **new/day** (unseen cards a session may introduce), **ease** (interval multiplier after a right answer), **max days** (interval ceiling). Stored in `deck.config`; due dates per card in `deck.config.srs`. Editable in the deck editor's SRS row.
 
 #focus
-Notebooks — continuous documents are live (write/read, references, embeds, links, autosave, privacy, Recall feed). Keep polishing.
+Notes. They are .md files — no notebook/doc distinction in the UI.
 
 #closed
-- 2026-12-03 — Notebooks v1 per handoff: one continuous markdown document per notebook (`notebooks.body`), live parsed Read view (headings, lists, quotes, code, bold/italic, links), clickable scripture references, `[[John 1:1]]` verse embeds, `[[nb:Title]]` notebook links, autosave + word/char counts, panel search by title or body, private lock, Copy MD, To Recall.
-- 2026-12-03 — Highlights are notes: the highlight bar has a note field that expands when you click any mark, saved to `highlights.note`; note commentary also shows on Recall highlight cards.
-- 2026-12-03 — Privacy: per-notebook Private toggle (plus `[private]`/`private` tag detection). Levi is only invoked explicitly from the context menu and refuses private notebooks; nothing is auto-sent.
-- 2026-12-03 — Recall feed from notes: "To Recall" saves the document as a note card; selecting text → Highlight in note creates a note highlight that decks can consume; "Send selection to Recall" saves just the selection.
-- 2026-12-03 — Right-click context menu in the editor (no toolbar sprawl): Embed verse, Open reference, Ask Levi about selection, Send selection to Recall, Highlight in note, Copy.
-- 2026-12-03 — `[bug]` any click inside a center document re-asserted focus and stomped cross-panel navigation — `bindFocusMoveButtons` was binding the focus-content containers (`[data-focus]`), not just the move buttons. Now `button[data-focus]` only.
-- 2026-12-03 — `[bug]` `?v=` note: highlight/text selection surfaces are user-selectable; Word cards parsed live (render-time, DB untouched); Recall end-to-end with SRS + 777; Hebrew direction master config; interlinear highlighting.
+- 2026-12-03 — `[bug]` center interlinear could not be highlighted: the word chips were `<button>`s, which Chrome refuses to drag-select. They are now `role="button"` divs (keyboard parity kept); verified with a real mouse drag — selection opens the highlight bar and saves verse-anchored. Side-panel chips already worked.
+- 2026-12-03 — `[annoy]` "it's all just notes/md files": all UI language is Notes now (tabs, lists, empty states, toasts, titles); a note picker lives in the center header.
+- 2026-12-03 — `[want]` left + right panels: both panels have a working Notes tab — search, New, list, and a read view per note, with Open-in-center. Panels no longer dead placeholders.
+- 2026-12-03 — `[want]` reference routing: click a reference in a side-panel note → opens the center reader at the verse; click one in the center note → opens the LEFT panel's Scripture tab at the verse (panel stays open, verse scrolled into view). Note links route within their own panel.
+- 2026-12-03 — `[want]` selecting notes: center picker (every note listed), plus searchable lists in both side panels.
+- 2026-12-03 — Highlights are notes: note field on the highlight bar, opens on mark click, persists to `highlights.note`.
+- 2026-12-03 — Recall feed from notes: To Recall, Send selection, Highlight in note; `[bug]` focus-container click reassertion fixed.
+- 2026-12-03 — Word cards parsed live; Recall end-to-end with SRS + 777; Hebrew direction master config; interlinear highlighting.

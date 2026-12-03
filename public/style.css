@@ -4722,3 +4722,34 @@ html[data-hebdir="rtl"] .ilb-wd-surface { direction: rtl; unicode-bidi: isolate;
 .nb-notebook-link { color: rgba(150, 200, 255, 0.95); border-bottom: 1px solid rgba(150, 200, 255, 0.35); cursor: pointer; }
 .nb-notebook-link:hover { background: rgba(80, 140, 255, 0.12); }
 .nb-doc-editor.hidden, .nb-doc-preview.hidden { display: none; }
+
+/* Notes across side panels + center picker */
+.nb-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.nb-panel-head { gap: 8px; }
+.nb-panel-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nb-panel-note {
+  flex: 1; overflow-y: auto; padding: 12px 16px 28px;
+  font-family: "Palatino Linotype", Palatino, Georgia, serif; font-size: 14.5px; line-height: 1.7;
+  color: rgba(222, 230, 245, 0.9); user-select: text; -webkit-user-select: text;
+}
+.nb-panel-note h1, .nb-panel-note h2, .nb-panel-note h3, .nb-panel-note h4 { color: #eef2fb; margin: 14px 0 6px; line-height: 1.3; }
+.nb-panel-note h1 { font-size: 20px; }
+.nb-panel-note h2 { font-size: 18px; }
+.nb-panel-note h3 { font-size: 16px; }
+.nb-panel-note h4 { font-size: 14.5px; }
+.nb-panel-note p { margin: 7px 0; }
+.nb-panel-note ul, .nb-panel-note ol { margin: 7px 0 7px 22px; }
+.nb-panel-note li { margin: 3px 0; }
+.nb-panel-note blockquote { margin: 10px 0; padding: 6px 12px; border-left: 2px solid rgba(216, 178, 80, 0.45); background: rgba(210, 175, 90, 0.05); font-style: italic; }
+.nb-panel-note blockquote p { margin: 2px 0; }
+.nb-panel-note code { font-family: ui-monospace, monospace; font-size: 12px; background: rgba(30, 44, 68, 0.55); padding: 1px 4px; border-radius: 4px; }
+.nb-panel-note pre { background: rgba(8, 12, 22, 0.7); border: 1px solid rgba(110, 150, 210, 0.12); border-radius: 8px; padding: 10px 12px; overflow-x: auto; }
+.nb-panel-note .nb-embed { margin: 10px 0; padding: 8px 12px; }
+.nb-panel-note mark { color: inherit; border-radius: 2px; padding: 0 1px; }
+
+.nb-doc-select {
+  max-width: 180px; flex-shrink: 1; min-width: 90px;
+  font-family: system-ui, sans-serif; font-size: 11.5px; padding: 5px 8px;
+  background: rgba(20, 28, 44, 0.7); color: rgba(210, 222, 240, 0.85);
+  border: 1px solid rgba(120, 150, 210, 0.22); border-radius: 6px; outline: none; cursor: pointer;
+}
