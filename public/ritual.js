@@ -61,9 +61,12 @@
     focus: { type: "scripture", data: null },
     // Recall add-search filters (transient UI state)
     recallSearch: { highlights: "", flashcards: "" },
-    // Side-panel note views (which note each panel is reading) + searches
+    // Side-panel note views: open note, read/write mode, search, filters, drafts
     notePanel: { left: null, right: null },
+    notePanelMode: { left: "read", right: "read" },
     notePanelQuery: { left: "", right: "" },
+    notePanelFilters: { left: { highlight: false, colors: [] }, right: { highlight: false, colors: [] } },
+    notePanelDrafts: { left: null, right: null },
   };
 
   // ── MASTER CONFIG ───────────────────────────────────────────
@@ -1354,9 +1357,23 @@
   function activeNotebook() { return app.notebooks.find((n) => n.id === app.activeNotebook) || null; }
 
   function bindNotebookEditor() {
-    document.getElementById("nb-doc-select")?.addEventListener("change", (e) => {
-      if (e.target.value) openNotebook(e.target.value);
+    // Notes picker: a searchable column of every note, under the title bar.
+    document.getElementById("nb-picker-btn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const pop = document.getElementById("nb-picker-pop");
+      if (!pop) return;
+      const open = pop.classList.toggle("hidden");
+      if (!open) { renderNbPicker(); document.getElementById("nb-picker-search")?.focus(); }
     });
+    document.getElementById("nb-picker-search")?.addEventListener("input", () => renderNbPicker());
+    document.getElementById("nb-picker-new")?.addEventListener("click", () => {
+      closeNbPicker();
+      createNewNotebook();
+    });
+    document.addEventListener("pointerdown", (e) => {
+      if (!e.target.closest(".nb-picker")) closeNbPicker();
+    });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeNbPicker(); });
 
     const title = document.getElementById("nb-doc-title");
     if (title) title.addEventListener("input", () => { scheduleNotebookSave(); renderNbMeta(); });
@@ -1402,16 +1419,29 @@
     renderNotePanels();
   }
 
-  // ── Notes in the side panels (list ⇄ read view) ─────────────
+  function closeNbPicker() {
+    document.getElementById("nb-picker-pop")?.classList.add("hidden");
+  }
+
+  // ── Notes in the side panels (list ⇄ read/write view) ───────
   function bindNotePanel(side) {
     const el = document.getElementById(`nb-panel-${side}`);
     if (!el || el.dataset.bound) return;
     el.dataset.bound = "1";
     el.addEventListener("input", (e) => {
       const input = e.target.closest("[data-note-search]");
-      if (!input) return;
-      app.notePanelQuery[side] = input.value;
-      renderNotePanel(side, true);
+      if (input) {
+        app.notePanelQuery[side] = input.value;
+        renderNotePanel(side, true);
+        return;
+      }
+      const body = e.target.closest("[data-note-editor]");
+      if (body) {
+        const nb = (app.notebooks || []).find((n) => n.id === app.notePanel[side]);
+        if (nb) app.notePanelDrafts[side] = { id: nb.id, body: body.value };
+        markNotePanelEdit(side);
+        scheduleNotePanelSave(side);
+      }
     });
     el.addEventListener("click", (e) => {
       const open = e.target.closest("[data-note-open]");
@@ -1421,10 +1451,16 @@
       const ref = e.target.closest("[data-nb-ref]");
       const nbl = e.target.closest("[data-nb-title]");
       const mark = e.target.closest("mark[data-hl-id]");
-      if (open) { app.notePanel[side] = open.dataset.noteOpen; renderNotePanel(side); }
-      else if (back) { app.notePanel[side] = null; renderNotePanel(side); }
+      const mode = e.target.closest("[data-note-mode]");
+      const filter = e.target.closest("[data-note-filter]");
+      const hlResult = e.target.closest("[data-hl-result]");
+      if (open) { app.notePanel[side] = open.dataset.noteOpen; app.notePanelMode[side] = "read"; app.notePanelDrafts[side] = null; renderNotePanel(side); }
+      else if (back) { app.notePanel[side] = null; app.notePanelDrafts[side] = null; renderNotePanel(side); }
       else if (center) { openNotebook(center.dataset.noteCenter); }
       else if (fresh) { createNewNotebook(); }
+      else if (mode) { app.notePanelMode[side] = mode.dataset.noteMode; renderNotePanel(side); }
+      else if (filter) { toggleNoteFilter(side, filter.dataset.noteFilter); renderNotePanel(side); }
+      else if (hlResult) { openHighlightResult(hlResult.dataset.hlResult, side); }
       else if (ref) { openScriptureRef(ref.dataset.nbRef, side); }
       else if (nbl) {
         const target = (app.notebooks || []).find((n) => (n.title || "") === nbl.dataset.nbTitle);
@@ -1432,6 +1468,101 @@
         else toast("Note not found");
       } else if (mark) { const h = hlById(mark.dataset.hlId); if (h) showHighlightEdit(h); }
     });
+  }
+
+  function toggleNoteFilter(side, filter) {
+    const f = app.notePanelFilters[side];
+    if (filter === "highlight") { f.highlight = !f.highlight; if (!f.highlight) f.colors = []; return; }
+    const i = f.colors.indexOf(filter);
+    if (i >= 0) f.colors.splice(i, 1);
+    else { f.colors.push(filter); f.highlight = true; }
+  }
+
+  function noteSearchTokens(side) {
+    // Free text plus typed #operators; buttons mirror the operators.
+    const raw = String(app.notePanelQuery[side] || "").trim();
+    const tokens = raw.split(/\s+/).filter(Boolean);
+    const text = [], tags = [];
+    const f = app.notePanelFilters[side];
+    const wantHighlights = { on: f.highlight, colors: [...f.colors] };
+    for (const tok of tokens) {
+      if (tok === "#highlight") { wantHighlights.on = true; continue; }
+      const col = tok.match(/^#(gold|blue|violet|green|red)$/i);
+      if (col) { wantHighlights.on = true; if (!wantHighlights.colors.includes(col[1].toLowerCase())) wantHighlights.colors.push(col[1].toLowerCase()); continue; }
+      const tag = tok.match(/^#([\w-]+)$/);
+      if (tag) { tags.push(tag[1].toLowerCase()); continue; }
+      text.push(tok.toLowerCase());
+    }
+    return { text: text.join(" "), tags, wantHighlights };
+  }
+
+  function noteMatches(nb, tokens) {
+    const hay = `${nb.title || ""}\n${notebookBody(nb)}`.toLowerCase();
+    if (tokens.text && !hay.includes(tokens.text)) return false;
+    if (tokens.tags.length) {
+      const inline = [...notebookBody(nb).matchAll(/#([\w-]+)/g)].map((m) => m[1].toLowerCase());
+      const all = new Set([...(nb.tags || []).map((t) => String(t).toLowerCase()), ...inline]);
+      if (!tokens.tags.every((t) => all.has(t))) return false;
+    }
+    return true;
+  }
+
+  function highlightMatches(h, tokens) {
+    if (!tokens.wantHighlights.on) return false;
+    if (tokens.wantHighlights.colors.length && !tokens.wantHighlights.colors.includes(String(h.color || "gold").toLowerCase())) return false;
+    const hay = `${h.ref || ""}\n${h.text || ""}\n${h.note || ""}\n${(h.tags || []).join(" ")}`.toLowerCase();
+    if (!tokens.text) return true;
+    return tokens.text.split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
+  }
+
+  function openHighlightResult(id, side) {
+    const h = (app.highlights || []).find((x) => x.id === id);
+    if (!h) return;
+    const ref = String(h.ref || "");
+    if (ref.startsWith("Note: ")) {
+      const title = ref.replace(/^Note:\s*/, "");
+      const nb = (app.notebooks || []).find((n) => (n.title || "") === title);
+      if (nb) { app.notePanel[side] = nb.id; renderNotePanel(side); }
+      else toast("Note not found");
+      return;
+    }
+    if (ref.startsWith("Study: ")) {
+      const title = ref.replace(/^Study:\s*/, "");
+      const meta = (studies.list || []).find((s) => (s.title || "") === title);
+      if (meta) openStudy(meta); else toast("Study not found");
+      return;
+    }
+    openScriptureRef(ref, side);
+  }
+
+  const nbPanelTimers = { left: null, right: null };
+  function markNotePanelEdit(side) {
+    const el = document.querySelector(`#nb-panel-${side} [data-note-status]`);
+    if (el) el.textContent = "Editing…";
+  }
+  function scheduleNotePanelSave(side) {
+    clearTimeout(nbPanelTimers[side]);
+    nbPanelTimers[side] = setTimeout(() => saveNotePanelDraft(side), 700);
+  }
+  async function saveNotePanelDraft(side) {
+    clearTimeout(nbPanelTimers[side]);
+    const nb = (app.notebooks || []).find((n) => n.id === app.notePanel[side]);
+    const draft = app.notePanelDrafts[side];
+    if (!nb || !draft || draft.id !== nb.id) return;
+    nb.body = draft.body;
+    try {
+      if (window.RitualData?.ready) await window.RitualData.updateNotebook(nb.id, { body: nb.body });
+      const status = document.querySelector(`#nb-panel-${side} [data-note-status]`);
+      if (status) { status.textContent = "Saved"; setTimeout(() => { if (status.textContent === "Saved") status.textContent = ""; }, 1500); }
+      // Keep the center document in sync without stomping active typing.
+      if (app.activeNotebook === nb.id && document.activeElement !== document.getElementById("nb-doc-editor")) {
+        const ed = document.getElementById("nb-doc-editor");
+        if (ed) ed.value = nb.body;
+        updateNbCounts();
+        if (!document.getElementById("nb-doc-preview")?.classList.contains("hidden")) renderNotebookPreview();
+      }
+      renderNbPicker();
+    } catch (err) { toast(err.message || "Save failed"); }
   }
 
   function renderNotePanels() {
@@ -1446,44 +1577,69 @@
     const viewId = app.notePanel[side];
     const nb = viewId ? (app.notebooks || []).find((n) => n.id === viewId) : null;
     if (nb) {
-      const body = notebookBody(nb);
+      const write = app.notePanelMode[side] === "write";
+      const draft = (app.notePanelDrafts[side] && app.notePanelDrafts[side].id === nb.id) ? app.notePanelDrafts[side].body : notebookBody(nb);
       el.innerHTML = `
         <div class="panel-section-header nb-panel-head">
           <button class="nb-action-btn" data-note-back type="button">&larr; Notes</button>
           <span class="panel-section-title nb-panel-title">${notebookPrivate(nb) ? '<span class="nb-lock">&#128274;</span>' : ""}${esc(nb.title || "Untitled note")}</span>
+          <div class="nb-mode-seg" role="group" aria-label="Note mode">
+            <button type="button" class="nb-mode-btn ${write ? "" : "active"}" data-note-mode="read">Read</button>
+            <button type="button" class="nb-mode-btn ${write ? "active" : ""}" data-note-mode="write">Write</button>
+          </div>
           <button class="nb-action-btn" data-note-center="${esc(nb.id)}" type="button">Open</button>
         </div>
-        <div class="nb-panel-note">${body.trim() ? mdToHtml(body) : '<p class="nb-preview-empty">Empty note.</p>'}</div>`;
+        <div class="nb-panel-note ${write ? "hidden" : ""}"></div>
+        <textarea class="nb-panel-editor ${write ? "" : "hidden"}" data-note-editor spellcheck="false" placeholder="Write in Markdown…">${esc(write ? draft : notebookBody(nb))}</textarea>
+        <div class="nb-panel-status" data-note-status></div>`;
       const doc = el.querySelector(".nb-panel-note");
       if (doc) {
+        doc.innerHTML = notebookBody(nb).trim() ? mdToHtml(notebookBody(nb)) : '<p class="nb-preview-empty">Empty note.</p>';
         (app.highlights || []).filter((h) => h.ref === notebookRef(nb) && (h.text || "").trim()).forEach((h) => {
           wrapTextInRoot(doc, h.text.trim(), h.color || "gold", h.id);
         });
       }
+      if (write) {
+        const ta = el.querySelector("[data-note-editor]");
+        setTimeout(() => { try { ta?.focus(); ta?.setSelectionRange(ta.value.length, ta.value.length); } catch {} }, 0);
+      }
       return;
     }
 
-    const q = String(app.notePanelQuery[side] || "").trim().toLowerCase();
-    const list = (app.notebooks || []).filter((n) => !q || `${n.title || ""}\n${notebookBody(n)}`.toLowerCase().includes(q));
-    const rows = list.map((n) => {
+    const tokens = noteSearchTokens(side);
+    const f = app.notePanelFilters[side];
+    const notes = (app.notebooks || []).filter((n) => noteMatches(n, tokens));
+    const hls = tokens.wantHighlights.on ? (app.highlights || []).filter((h) => highlightMatches(h, tokens)) : [];
+    const noteRows = notes.map((n) => {
       const body = notebookBody(n).replace(/[#>*_`\[\]]/g, "").replace(/\s+/g, " ").trim();
-      const cut = q ? body.toLowerCase().indexOf(q) : 0;
+      const cut = tokens.text ? body.toLowerCase().indexOf(tokens.text) : 0;
       const snippet = body.slice(Math.max(0, cut - 24), Math.max(0, cut - 24) + 96);
       return `<div class="nb-list-item ${n.id === app.activeNotebook ? "active" : ""}" data-note-open="${esc(n.id)}">
         <div class="nb-list-title">${notebookPrivate(n) ? '<span class="nb-lock" title="Private">&#128274;</span>' : ""}${esc(n.title || "Untitled note")}</div>
         <div class="nb-list-snippet">${esc(snippet) || "<em>empty</em>"}</div>
       </div>`;
     }).join("");
+    const hlRows = hls.map((h) => `<div class="nb-list-item nb-hl-item" data-hl-result="${esc(h.id)}" style="border-left:3px solid ${esc(h.color || "gold")}">
+        <div class="nb-list-title nb-hl-kicker">${esc(h.ref || "highlight")}</div>
+        <div class="nb-list-snippet">${esc((h.text || "").slice(0, 120))}</div>
+        ${h.note ? `<div class="nb-list-snippet nb-hl-note">${esc(h.note.slice(0, 100))}</div>` : ""}
+      </div>`).join("");
+
+    const colorBtn = (c) => `<button type="button" class="nb-filter-dot ${f.colors.includes(c) ? "active" : ""}" data-note-filter="${c}" title="${c} highlights" style="--dot:${c}"></button>`;
     el.innerHTML = `
       <div class="panel-section-header">
         <span class="panel-section-title">Notes</span>
         <button class="panel-move-btn" type="button" data-focus="notebook">Move to center</button>
       </div>
       <div class="nb-panel-tools">
-        <input class="panel-search-input" data-note-search type="text" placeholder="Search notes…" value="${esc(app.notePanelQuery[side] || "")}" autocomplete="off" spellcheck="false">
+        <input class="panel-search-input" data-note-search type="text" placeholder="Search notes, #tag, #highlight…" value="${esc(app.notePanelQuery[side] || "")}" autocomplete="off" spellcheck="false">
         <button class="nb-action-btn" data-note-new type="button">New</button>
       </div>
-      <div class="nb-list">${rows || `<div class="nb-panel-empty">${q ? "No notes match." : "No notes yet. Create one."}</div>`}</div>`;
+      <div class="nb-search-filters">
+        <button type="button" class="nb-filter-chip ${f.highlight ? "active" : ""}" data-note-filter="highlight">Highlight</button>
+        ${["gold", "blue", "violet", "green", "red"].map(colorBtn).join("")}
+      </div>
+      <div class="nb-list">${noteRows}${hlRows}${noteRows || hlRows ? "" : `<div class="nb-panel-empty">${tokens.text || tokens.tags.length ? "No matches." : "No notes yet. Create one."}</div>`}</div>`;
     if (keepSearchFocus) {
       const input = el.querySelector("[data-note-search]");
       if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
@@ -1493,13 +1649,23 @@
   function renderNotebookList() { renderNotePanels(); }
 
   function renderNbPicker() {
-    const sel = document.getElementById("nb-doc-select");
-    if (!sel) return;
-    const notes = app.notebooks || [];
-    sel.innerHTML = notes.length
-      ? notes.map((n) => `<option value="${esc(n.id)}">${esc(n.title || "Untitled note")}</option>`).join("")
-      : '<option value="">No notes</option>';
-    if (app.activeNotebook) sel.value = app.activeNotebook;
+    const label = document.getElementById("nb-picker-label");
+    const list = document.getElementById("nb-picker-list");
+    if (!label || !list) return;
+    const active = activeNotebook();
+    label.textContent = active?.title || "Notes";
+    const q = String(document.getElementById("nb-picker-search")?.value || "").trim().toLowerCase();
+    const notes = (app.notebooks || []).filter((n) => !q || `${n.title || ""}\n${notebookBody(n)}`.toLowerCase().includes(q));
+    list.innerHTML = notes.length
+      ? notes.map((n) => `<div class="nb-picker-item ${n.id === app.activeNotebook ? "active" : ""}" data-picker-note="${esc(n.id)}" role="option">
+          <span class="nb-picker-title">${notebookPrivate(n) ? '<span class="nb-lock">&#128274;</span>' : ""}${esc(n.title || "Untitled note")}</span>
+          <span class="nb-picker-snippet">${esc(notebookBody(n).replace(/[#>*_`\[\]]/g, "").replace(/\s+/g, " ").trim().slice(0, 60)) || "empty"}</span>
+        </div>`).join("")
+      : '<div class="nb-panel-empty">No notes match.</div>';
+    list.querySelectorAll("[data-picker-note]").forEach((row) => row.addEventListener("click", () => {
+      closeNbPicker();
+      openNotebook(row.dataset.pickerNote);
+    }));
   }
 
   async function createNewNotebook() {
@@ -1642,6 +1808,7 @@
     s = linkifyScriptureRefs(s);
     // Emphasis + code + safe links.
     s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+    s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
     s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/(^|[\s(])\*([^*\n]+)\*/g, "$1<em>$2</em>");
     s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
@@ -1703,18 +1870,23 @@
       }
       if (/^\s*(---|\*\*\*|___)\s*$/.test(line)) { flushParaNow(); flushList(); flushQuote(); html += "<hr>"; continue; }
       if (/^>\s?/.test(line)) { flushParaNow(); flushList(); quote.push(line.replace(/^>\s?/, "")); continue; }
-      const ul = line.match(/^\s*[-*+]\s+(.*)$/);
+      const ul = line.match(/^(\s*)[-*+]\s+(.*)$/);
       if (ul) {
         flushParaNow(); flushQuote();
         if (list !== "ul") { flushList(); html += "<ul>"; list = "ul"; }
-        html += `<li>${inlineMarkdown(ul[1])}</li>`;
+        const depth = Math.min(6, Math.floor(ul[1].length / 2));
+        const task = ul[2].match(/^\[( |x|X)\]\s+(.*)$/);
+        const text = task ? task[2] : ul[2];
+        const box = task ? `<span class="md-task">${task[1].toLowerCase() === "x" ? "&#9745;" : "&#9744;"}</span>` : "";
+        html += `<li class="${task ? "md-task-item" : ""}" style="--md-depth:${depth}">${box}${inlineMarkdown(text)}</li>`;
         continue;
       }
-      const ol = line.match(/^\s*(\d+)[.)]\s+(.*)$/);
+      const ol = line.match(/^(\s*)(\d+)[.)]\s+(.*)$/);
       if (ol) {
         flushParaNow(); flushQuote();
         if (list !== "ol") { flushList(); html += "<ol>"; list = "ol"; }
-        html += `<li>${inlineMarkdown(ol[2])}</li>`;
+        const depth = Math.min(6, Math.floor(ol[1].length / 2));
+        html += `<li style="--md-depth:${depth}">${inlineMarkdown(ol[3])}</li>`;
         continue;
       }
       flushList(); flushQuote();
@@ -2104,6 +2276,14 @@
       </div>`;
     }).join("");
   }
+
+  // References inside generated content (studies/chat) route like a center doc.
+  document.addEventListener("click", (e) => {
+    const md = e.target.closest("[data-md-ref]");
+    if (!md || md.classList.contains("nb-ref")) return;
+    e.preventDefault();
+    openScriptureRef(md.dataset.mdRef, "center");
+  });
 
   // Clicking a note-highlight opens its notebook.
   document.addEventListener("click", (e) => {
@@ -3107,6 +3287,13 @@
         showHighlightBar(r);
         return;
       }
+      // Studies: selections become highlights anchored to the study.
+      const studyRoot = document.getElementById("study-focus-content");
+      if (studyRoot && scEl && ecEl && studyRoot.contains(scEl) && studyRoot.contains(ecEl) && r.toString().trim()) {
+        readerDownVerse = null;
+        showHighlightBar(r);
+        return;
+      }
     }
     // Otherwise a plain click (no drag) opens enrichment for that verse.
     if (readerDownVerse != null) {
@@ -3132,7 +3319,7 @@
   function hlById(id) { return app.highlights.find((h) => h.id === id); }
 
   function setMarkColor(id, color) {
-    document.querySelectorAll(`.verse-body mark[data-hl-id="${id}"], .ilb-word[data-hl-id="${id}"], .iw-float[data-hl-id="${id}"], .nb-doc-preview mark[data-hl-id="${id}"]`).forEach((m) => {
+    document.querySelectorAll(`.verse-body mark[data-hl-id="${id}"], .ilb-word[data-hl-id="${id}"], .iw-float[data-hl-id="${id}"], .nb-doc-preview mark[data-hl-id="${id}"], .nb-panel-note mark[data-hl-id="${id}"], .study-focus-content mark[data-hl-id="${id}"]`).forEach((m) => {
       m.classList.forEach((c) => { if (c.startsWith("hl-")) m.classList.remove(c); });
       m.classList.add("hl-" + color);
     });
@@ -3143,7 +3330,7 @@
       const p = m.parentNode;
       if (p) { p.replaceChild(document.createTextNode(m.textContent), m); p.normalize(); }
     });
-    document.querySelectorAll(`.ilb-word[data-hl-id="${id}"], .iw-float[data-hl-id="${id}"], .nb-doc-preview mark[data-hl-id="${id}"]`).forEach((w) => {
+    document.querySelectorAll(`.ilb-word[data-hl-id="${id}"], .iw-float[data-hl-id="${id}"], .nb-doc-preview mark[data-hl-id="${id}"], .nb-panel-note mark[data-hl-id="${id}"], .study-focus-content mark[data-hl-id="${id}"]`).forEach((w) => {
       w.classList.forEach((c) => { if (c.startsWith("hl-")) w.classList.remove(c); });
       delete w.dataset.hlId;
     });
@@ -3190,6 +3377,16 @@
     const vn = verseEl?.dataset.verse || verseEl?.querySelector(".ilb-vnum")?.textContent?.trim();
     if (!vn) return null;
     return { verse: vn, ref: `${ilbRef.book} ${ilbRef.chapter}:${vn}` };
+  }
+
+  // Selections inside a rendered study anchor to that study's title.
+  function selectionInStudy(range) {
+    const root = document.getElementById("study-focus-content");
+    if (!root || !studies.active) return null;
+    const elOf = (n) => (n.nodeType === 3 ? n.parentElement : n);
+    const sc = elOf(range.startContainer), ec = elOf(range.endContainer);
+    if (!sc || !ec || !root.contains(sc) || !root.contains(ec)) return null;
+    return { ref: `Study: ${studies.active.title || studies.active.id}` };
   }
 
   // Selections inside a side-panel enrichment interlinear anchor to the verse
@@ -3280,11 +3477,39 @@
     }
   }
 
+  function applyStudyHighlight(range, info, color, tags) {
+    const text = range.toString().replace(/\s+/g, " ").trim();
+    if (!text) return;
+    tags = cleanTags(tags);
+    const id = (crypto.randomUUID ? crypto.randomUUID() : "hl-" + Date.now());
+    const hl = { id, ref: info.ref, targetRef: info.ref, text, color, tags, note: "", createdAt: Date.now() };
+    app.highlights.push(hl);
+    if (window.RitualData?.ready) {
+      window.RitualData.createHighlight({ id, ref: info.ref, text, color, tags }).catch(() => {});
+    }
+    try {
+      const mark = document.createElement("mark");
+      mark.className = "hl-" + color;
+      mark.dataset.hlId = id;
+      const frag = range.extractContents();
+      mark.appendChild(frag);
+      range.insertNode(mark);
+    } catch {}
+    window.getSelection()?.removeAllRanges?.();
+    hlRange = null;
+    hlEditId = id;
+    renderHighlightBarState();
+    renderRecallHighlights();
+    toast(tags.length ? `Highlight added · ${tags.join(", ")}` : "Highlight added");
+  }
+
   function applyHighlight(range, color, tags) {
     const ilb = selectionInIlb(range);
     if (ilb) { applyIlbHighlight(range, ilb, color, tags); return; }
     const enr = selectionInEnrich(range);
     if (enr) { applyIlbHighlight(range, enr, color, tags); return; }
+    const sty = selectionInStudy(range);
+    if (sty) { applyStudyHighlight(range, sty, color, tags); return; }
     const desc = describeSelection(range);
     if (!desc.text.trim()) return;
     tags = cleanTags(tags);
@@ -3981,6 +4206,16 @@
     renderRecallStudies();
   }
 
+  function applyStudyHighlights(meta) {
+    const root = document.getElementById("study-focus-content");
+    if (!root) return;
+    const ref = `Study: ${meta.title || meta.id}`;
+    (app.highlights || []).filter((h) => h.ref === ref && (h.text || "").trim()).forEach((h) => {
+      if (root.querySelector(`mark[data-hl-id="${h.id}"]`)) return;
+      wrapTextInRoot(root, h.text.trim(), h.color || "gold", h.id);
+    });
+  }
+
   async function openStudy(meta) {
     const content = document.getElementById("study-focus-content"), title = document.getElementById("study-focus-title");
     if (!content || !title) return;
@@ -3989,6 +4224,7 @@
     title.textContent = meta.title || meta.id;
     content.innerHTML = renderMarkdown(md);
     content.scrollTop = 0;
+    applyStudyHighlights(meta);
     focus.setFocus("study", meta);
     await loadNotes(meta.id);
   }
@@ -4039,7 +4275,25 @@
       html += `<div class="study-body">${inlineFormat(t)}</div>`;
     }
     closeList();
-    return html;
+    return decorateMdRefs(html);
+  }
+
+  // Scripture references inside generated content (studies, chat, enrichment)
+  // become clickable; [[ref]] becomes a real verse embed. Operates outside
+  // tags so it can never corrupt markup.
+  function decorateMdRefs(html) {
+    if (!app.books?.length) return html;
+    const names = [...app.books].sort((a, b) => b.length - a.length).map((b) => b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const refRe = new RegExp(`\\b(${names.join("|")})\\s+(\\d{1,3}):(\\d{1,3})(?:-(\\d{1,3}))?\\b`, "gi");
+    return html.split(/(<[^>]+>)/g).map((seg) => {
+      if (seg.startsWith("<")) return seg;
+      let out = seg.replace(/\[\[([^\]]{3,80})\]\]/g, (m, ref) => {
+        const txt = verseTextForRef(ref);
+        return `<span class="nb-embed md-embed" data-md-ref="${esc(ref.trim())}"><span class="nb-embed-ref">${esc(ref.trim())}</span>${txt ? `<span class="nb-embed-text">${esc(txt)}</span>` : ""}</span>`;
+      });
+      out = out.replace(refRe, (m) => `<span class="md-ref" data-md-ref="${esc(m)}">${m}</span>`);
+      return out;
+    }).join("");
   }
 
   function mdEsc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }

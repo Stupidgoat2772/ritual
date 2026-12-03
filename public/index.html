@@ -8,7 +8,7 @@
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
     <link rel="preload" as="image" href="media/levi-seraph.png?v=20261126">
     <link rel="manifest" href="manifest.webmanifest">
-    <link rel="stylesheet" href="style.css?v=20261203f">
+    <link rel="stylesheet" href="style.css?v=20261203g">
   </head>
   <body class="panel-closed">
 
@@ -282,7 +282,14 @@
         <div id="focus-notebook" class="focus-content" data-focus="notebook">
           <div class="nb-doc">
             <div class="nb-doc-head">
-              <select id="nb-doc-select" class="nb-doc-select" aria-label="Switch note"></select>
+              <div class="nb-picker">
+                <button id="nb-picker-btn" class="nb-picker-btn" type="button" aria-haspopup="listbox"><span id="nb-picker-label">Notes</span><span class="nb-picker-caret">&#9662;</span></button>
+                <div id="nb-picker-pop" class="nb-picker-pop hidden">
+                  <input id="nb-picker-search" class="panel-search-input" type="text" placeholder="Search notes…" autocomplete="off" spellcheck="false">
+                  <div id="nb-picker-list" class="nb-picker-list" role="listbox"></div>
+                  <button id="nb-picker-new" class="nb-picker-new" type="button">+ New note</button>
+                </div>
+              </div>
               <input id="nb-doc-title" class="nb-doc-title" type="text" placeholder="Untitled note" spellcheck="false" aria-label="Note title">
               <span id="nb-doc-meta" class="nb-doc-meta"></span>
               <div class="nb-doc-actions">
@@ -493,7 +500,7 @@
     <script src="powersync-config.js?v=20261124e"></script>
     <script src="powersync.js?v=20261203e"></script>
     <script src="data-layer.js?v=20261203e"></script>
-    <script src="ritual.js?v=20261203f"></script>
+    <script src="ritual.js?v=20261203g"></script>
     <div id="memorial" class="memorial">In loving memory of Levi Graham</div>
   </body>
 </html>
