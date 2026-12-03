@@ -80,7 +80,7 @@
       // Show/hide back button
       const back = document.getElementById("focus-back");
       if (back) {
-        if (type === "scripture" || type === "coming-soon" || type === "levi" || type === "enrichment" || type === "studies" || type === "study") {
+        if (type === "scripture" || type === "coming-soon" || type === "levi" || type === "enrichment" || type === "studies" || type === "study" || type === "recall") {
           back.classList.add("hidden");
         } else {
           back.classList.remove("hidden");
@@ -1526,16 +1526,37 @@
   }
 
   // ── RECALL RENDERERS ────────────────────────────────────────
+  function wordCardLines(c) {
+    // Structured lexical payload wins (human-readable, one field per line).
+    const lx = typeof c.lexical === "object" && c.lexical ? c.lexical : null;
+    if (lx && (lx.glosses || lx.meaning || lx.kjv || lx.domains || lx.sourceRef)) {
+      const out = [];
+      if (lx.glosses) out.push({ label: "meaning", text: lx.glosses });
+      else if (lx.meaning) out.push({ label: "meaning", text: lx.meaning });
+      if (lx.kjv) out.push({ label: "KJV", text: lx.kjv });
+      if (lx.domains) out.push({ label: "domains", text: lx.domains });
+      if (lx.sourceRef) out.push({ label: "at", text: lx.sourceRef });
+      return out;
+    }
+    // Legacy joined string → parse live into lines (no DB migration).
+    return String(c.back || "").split(/\s+-\s+/).map((t) => t.trim()).filter(Boolean).map((t) => ({ label: "", text: t }));
+  }
+
   function renderRecallWords() {
     const el = document.getElementById("recall-words-list");
     if (!el) return;
     const words = app.flashcards.filter((c) => c.kind === "word");
     if (!words.length) { el.innerHTML = '<div class="levi-empty">No saved word cards yet.</div>'; return; }
-    el.innerHTML = words.map((c) => `<div class="recall-card">
-      <div class="recall-card-kicker">${esc(c.lexical?.strongs || c.sourceRef || "")}</div>
-      <div class="recall-card-title">${esc(c.front || "")}</div>
-      <div class="recall-card-body">${esc(c.back || "")}</div>
-    </div>`).join("");
+    el.innerHTML = words.map((c) => {
+      const strongs = (typeof c.lexical === "object" && c.lexical) ? c.lexical.strongs : "";
+      const lines = wordCardLines(c).map((l) =>
+        `<div class="recall-word-line">${l.label ? `<span class="recall-word-label">${esc(l.label)}</span>` : ""}${esc(l.text)}</div>`).join("");
+      return `<div class="recall-card">
+        <div class="recall-card-kicker">${esc(strongs || c.sourceRef || "")}</div>
+        <div class="recall-card-title">${esc(c.front || "")}</div>
+        <div class="recall-card-body recall-word-body">${lines}</div>
+      </div>`;
+    }).join("");
   }
 
   function renderRecallCards() {
@@ -1566,6 +1587,15 @@
   // ── RECALL: decks (deck builder + management) ──────────────────────────
   function renderRecallDecks() {
     const decks = app.decks || [];
+    const statsEl = document.getElementById("recall-stats");
+    if (statsEl) {
+      if (decks.length) {
+        const cards = decks.reduce((n, d) => n + (d.cards || []).length, 0);
+        statsEl.textContent = `${decks.length} deck${decks.length === 1 ? "" : "s"} · ${cards} card${cards === 1 ? "" : "s"}`;
+      } else {
+        statsEl.textContent = "no decks yet";
+      }
+    }
     const html = decks.length
       ? decks.map((d) => `<div class="recall-deck" data-deck-id="${esc(d.id)}">
           <div class="recall-deck-title">${esc(d.title)}</div>

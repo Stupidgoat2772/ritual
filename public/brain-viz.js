@@ -1044,8 +1044,10 @@
     if (!CONFIG.events.enabled) { STATS.events = "off"; return; }
     try {
       var es = new EventSource(CONFIG.events.url + "/events");
+      var connectAt = Date.now();
       es.onopen = function () { STATS.events = "connected"; };
       es.onmessage = function (msg) {
+        if (Date.now() - connectAt < 8000) return; // ignore the connect-time replay burst
         try {
           var d = JSON.parse(msg.data);
           var refs = d.refs || [];
