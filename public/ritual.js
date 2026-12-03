@@ -1637,18 +1637,27 @@
           const due = (d.cards || []).filter((c) => { const st = srs[`${c.type}:${c.ref}`]; return !st || !st.due || st.due <= Date.now(); }).length;
           return `<div class="recall-deck" data-deck-id="${esc(d.id)}">
           <div class="recall-deck-title">${esc(d.title)}</div>
-          <div class="recall-deck-meta">${(d.cards || []).length} cards${due ? ` · ${due} due` : ""}</div>
+          <div class="recall-deck-meta">${(d.cards || []).length} cards${due ? ` · <span class="recall-due">${due} due</span>` : ""}</div>
           <div class="recall-deck-actions">
             <button class="recall-btn" data-deck-edit="${esc(d.id)}" type="button">Edit</button>
-            <button class="recall-btn" data-deck-recall="${esc(d.id)}" type="button">Recall</button>
+            <button class="recall-btn gold" data-deck-recall="${esc(d.id)}" type="button">Recall</button>
             <button class="recall-btn danger" data-deck-delete="${esc(d.id)}" type="button">Delete</button>
           </div>
         </div>`;
         }).join("")
-      : '<div class="levi-empty">No decks yet — create one and add cards.</div>';
+      : `<div class="recall-empty">
+          <div class="recall-empty-title">Your recall deck is empty</div>
+          <div class="recall-empty-sub">Create a deck, then pull in highlights, word cards, and verses from your study. Recall schedules them for you.</div>
+          <button class="recall-btn primary" type="button" data-empty-newdeck>Create your first deck</button>
+        </div>`;
     ["recall-decks", "panel-recall-decks", "rpanel-recall-decks"].forEach((id) => {
       const el = document.getElementById(id);
       if (el) el.innerHTML = html;
+    });
+    document.querySelectorAll("[data-empty-newdeck]").forEach((b) => {
+      if (b.dataset.bound) return;
+      b.dataset.bound = "1";
+      b.addEventListener("click", () => document.getElementById("recall-new-deck")?.click());
     });
   }
 
@@ -1707,12 +1716,13 @@
     const el = document.getElementById("recall-add-highlights");
     if (!el) return;
     const avail = availableHighlights(deck);
+    const hq = String(app.recallSearch.highlights || "").trim();
     el.innerHTML = avail.length
       ? avail.map((h) => `<div class="recall-add-row">
           <span class="recall-add-label">${esc(h.ref || "")} · ${esc((h.text || "").slice(0, 50))}${(h.tags || []).length ? ` · #${esc(h.tags.join(" #"))}` : ""}</span>
           <button class="recall-btn" data-add-highlight="${esc(h.id)}" type="button">Add</button>
         </div>`).join("")
-      : '<div class="levi-empty">No highlights match.</div>';
+      : `<div class="levi-empty">${hq ? "No highlights match." : "Every highlight is already in this deck."}</div>`;
     el.querySelectorAll("[data-add-highlight]").forEach((b) => b.addEventListener("click", () => {
       deck.cards.push({ type: "highlight", ref: b.dataset.addHighlight });
       saveDeck(deck); renderDeckCards(deck); renderAddHighlights(deck);
@@ -1723,12 +1733,13 @@
     const el = document.getElementById("recall-add-flashcards");
     if (!el) return;
     const avail = availableFlashcards(deck);
+    const fq = String(app.recallSearch.flashcards || "").trim();
     el.innerHTML = avail.length
       ? avail.map((f) => `<div class="recall-add-row">
           <span class="recall-add-label">${esc(f.kind || "card")} · ${esc(f.front || f.back || "")}</span>
           <button class="recall-btn" data-add-flashcard="${esc(f.id)}" type="button">Add</button>
         </div>`).join("")
-      : '<div class="levi-empty">No flashcards match.</div>';
+      : `<div class="levi-empty">${fq ? "No flashcards match." : "Every flashcard is already in this deck."}</div>`;
     el.querySelectorAll("[data-add-flashcard]").forEach((b) => b.addEventListener("click", () => {
       deck.cards.push({ type: "flashcard", ref: b.dataset.addFlashcard });
       saveDeck(deck); renderDeckCards(deck); renderAddFlashcards(deck);
@@ -1739,6 +1750,7 @@
     const el = document.getElementById("recall-editor");
     if (!el) return;
     el.classList.remove("hidden");
+    document.querySelector(".recall-workbench")?.classList.add("editing");
     const cfg = deckSrsConfig(deck);
     el.innerHTML = `
       <div class="recall-editor-head">
@@ -1771,7 +1783,10 @@
       </div>`;
     document.getElementById("recall-deck-title").addEventListener("input", (e) => { deck.title = e.target.value; });
     document.getElementById("recall-deck-save").addEventListener("click", () => { saveDeck(deck); toast("Deck saved"); });
-    document.getElementById("recall-deck-close").addEventListener("click", () => { el.classList.add("hidden"); });
+    document.getElementById("recall-deck-close").addEventListener("click", () => {
+      el.classList.add("hidden");
+      document.querySelector(".recall-workbench")?.classList.remove("editing");
+    });
     el.querySelectorAll("[data-srs]").forEach((inp) => inp.addEventListener("change", () => {
       deck.config = deck.config || {};
       deck.config[inp.dataset.srs] = Number(inp.value);
@@ -1919,7 +1934,9 @@
     });
     recallSession = { deck, cards, idx: 0, flipped: false, correct: 0 };
     focus.setFocus("recall");
-    document.querySelector(".recall-workbench")?.classList.add("studying");
+    const wb = document.querySelector(".recall-workbench");
+    wb?.classList.remove("editing");
+    wb?.classList.add("studying");
     renderRecallSession();
   }
 
@@ -2011,15 +2028,11 @@
     back.classList.remove("hidden");
     if (!back.innerHTML.trim() && c) back.innerHTML = recallBackHtml(c);
     s.flipped = true;
+    s.editing = true;
     const controls = document.querySelector(".recall-controls");
-    if (controls && !document.getElementById("recall-save-edit")) {
-      const b = document.createElement("button");
-      b.id = "recall-save-edit";
-      b.className = "recall-btn primary";
-      b.type = "button";
-      b.dataset.recallAct = "save-edit";
-      b.textContent = "Save card";
-      controls.appendChild(b);
+    if (controls) {
+      controls.innerHTML = `<button class="recall-btn primary" data-recall-act="save-edit" type="button">Save card <kbd>Enter</kbd></button>` +
+        `<button class="recall-btn" data-recall-act="cancel-edit" type="button">Cancel <kbd>Esc</kbd></button>`;
     }
     front.focus();
   }
@@ -2112,11 +2125,16 @@
     else if (act === "restart") startRecallSession(recallSession.deck.id);
     else if (act === "edit") beginRecallEdit();
     else if (act === "save-edit") saveRecallEdit();
+    else if (act === "cancel-edit") { recallSession.editing = false; recallSession.flipped = true; renderRecallSession(); }
   });
 
   document.addEventListener("keydown", (e) => {
     if (!recallSession) return;
     if (e.target.closest && e.target.closest("input, textarea, [contenteditable='true']")) return;
+    if (recallSession.editing) {
+      if (e.key === "Escape") { e.preventDefault(); recallSession.editing = false; recallSession.flipped = true; renderRecallSession(); }
+      return;
+    }
     if (e.code === "Space") {
       e.preventDefault();
       if (!recallSession.flipped) { recallSession.flipped = true; renderRecallSession(); }
@@ -2478,6 +2496,7 @@
       }
     }
     applyIlbHighlights();
+    tintEnrichmentChips();
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -2585,6 +2604,13 @@
         showHighlightBar(r);
         return;
       }
+      // Side-panel enrichment interlinear selections (left or right).
+      if (r.toString().trim() && scEl?.closest?.(".interlinear-words") && ecEl?.closest?.(".interlinear-words") &&
+          scEl.closest(".enrich-inner") && ecEl.closest(".enrich-inner")) {
+        readerDownVerse = null;
+        showHighlightBar(r);
+        return;
+      }
     }
     // Otherwise a plain click (no drag) opens enrichment for that verse.
     if (readerDownVerse != null) {
@@ -2610,7 +2636,7 @@
   function hlById(id) { return app.highlights.find((h) => h.id === id); }
 
   function setMarkColor(id, color) {
-    document.querySelectorAll(`.verse-body mark[data-hl-id="${id}"], .ilb-word[data-hl-id="${id}"]`).forEach((m) => {
+    document.querySelectorAll(`.verse-body mark[data-hl-id="${id}"], .ilb-word[data-hl-id="${id}"], .iw-float[data-hl-id="${id}"]`).forEach((m) => {
       m.classList.forEach((c) => { if (c.startsWith("hl-")) m.classList.remove(c); });
       m.classList.add("hl-" + color);
     });
@@ -2621,7 +2647,7 @@
       const p = m.parentNode;
       if (p) { p.replaceChild(document.createTextNode(m.textContent), m); p.normalize(); }
     });
-    document.querySelectorAll(`.ilb-word[data-hl-id="${id}"]`).forEach((w) => {
+    document.querySelectorAll(`.ilb-word[data-hl-id="${id}"], .iw-float[data-hl-id="${id}"]`).forEach((w) => {
       w.classList.forEach((c) => { if (c.startsWith("hl-")) w.classList.remove(c); });
       delete w.dataset.hlId;
     });
@@ -2670,6 +2696,19 @@
     return { verse: vn, ref: `${ilbRef.book} ${ilbRef.chapter}:${vn}` };
   }
 
+  // Selections inside a side-panel enrichment interlinear anchor to the verse
+  // that panel is currently showing.
+  function selectionInEnrich(range) {
+    if (!enrichState.book || !enrichState.verse) return null;
+    const elOf = (n) => (n.nodeType === 3 ? n.parentElement : n);
+    const sc = elOf(range.startContainer), ec = elOf(range.endContainer);
+    const wrapS = sc?.closest?.(".interlinear-words"), wrapE = ec?.closest?.(".interlinear-words");
+    if (!wrapS || !wrapE) return null;
+    const inPanel = wrapS.closest(".enrich-inner") && wrapE.closest(".enrich-inner");
+    if (!inPanel) return null;
+    return { verse: enrichState.verse, ref: `${enrichState.book} ${enrichState.chapter}:${enrichState.verse}` };
+  }
+
   function tintIlbChip(btn, id, color) {
     btn.dataset.hlId = id;
     btn.classList.forEach((c) => { if (c.startsWith("hl-")) btn.classList.remove(c); });
@@ -2677,11 +2716,30 @@
   }
 
   function tintIlbRange(range, id, color) {
-    document.querySelectorAll("#ilb-list .ilb-word").forEach((btn) => {
+    document.querySelectorAll("#ilb-list .ilb-word, .enrich-inner .iw-float").forEach((btn) => {
       let hit = false;
       try { hit = range.intersectsNode(btn); } catch {}
       if (hit) tintIlbChip(btn, id, color);
     });
+  }
+
+  // Re-tint side-panel enrichment chips for the verse currently on show.
+  function tintEnrichmentChips() {
+    if (!enrichState.book || !enrichState.verse) return;
+    const ref = `${enrichState.book} ${enrichState.chapter}:${enrichState.verse}`;
+    document.querySelectorAll(".enrich-inner .iw-float").forEach((fw) => {
+      fw.classList.forEach((c) => { if (c.startsWith("hl-")) fw.classList.remove(c); });
+      delete fw.dataset.hlId;
+    });
+    for (const h of app.highlights || []) {
+      if (String(h.ref || h.targetRef || "") !== ref) continue;
+      const txt = String(h.text || "").replace(/\s+/g, " ").trim();
+      if (!txt) continue;
+      document.querySelectorAll(".enrich-inner .iw-float").forEach((fw) => {
+        const surface = fw.querySelector(".iw-original")?.textContent || "";
+        if (surface && txt.includes(surface)) tintIlbChip(fw, h.id, h.color || "gold");
+      });
+    }
   }
 
   function applyIlbHighlight(range, info, color, tags) {
@@ -2695,6 +2753,7 @@
       window.RitualData.createHighlight({ id, ref: info.ref, text, color, tags }).catch(() => {});
     }
     tintIlbRange(range, id, color);
+    tintEnrichmentChips();
     window.getSelection()?.removeAllRanges?.();
     hlRange = null;
     hlEditId = id;
@@ -2728,6 +2787,8 @@
   function applyHighlight(range, color, tags) {
     const ilb = selectionInIlb(range);
     if (ilb) { applyIlbHighlight(range, ilb, color, tags); return; }
+    const enr = selectionInEnrich(range);
+    if (enr) { applyIlbHighlight(range, enr, color, tags); return; }
     const desc = describeSelection(range);
     if (!desc.text.trim()) return;
     tags = cleanTags(tags);
@@ -2965,6 +3026,7 @@
     const ss = document.getElementById("enrich-status"), ds = document.getElementById("lenrich-status");
     if (ss && ds) { ds.textContent = ss.textContent; ds.className = ss.className; }
     wireInterlinear(document.getElementById("lenrich-interlinear"));
+    tintEnrichmentChips();
   }
 
   function setAskButtons(fn) {

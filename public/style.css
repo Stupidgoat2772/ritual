@@ -4573,3 +4573,37 @@ html[data-hebdir="rtl"] .ilb-wd-surface { direction: rtl; unicode-bidi: isolate;
 .recall-add-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .recall-add-wide { grid-column: 1 / -1; }
 .recall-coming { font-size: 10px; letter-spacing: 0.04em; color: rgba(150, 165, 190, 0.35); text-transform: none; }
+
+/* Side-panel enrichment interlinear highlight tints */
+.iw-float.hl-gold .iw-original { color: rgba(233, 205, 130, 0.98); text-shadow: 0 0 16px rgba(216, 178, 80, 0.55); }
+.iw-float.hl-blue .iw-original { color: rgba(150, 190, 250, 0.98); text-shadow: 0 0 16px rgba(95, 155, 230, 0.55); }
+.iw-float.hl-violet .iw-original { color: rgba(200, 170, 245, 0.98); text-shadow: 0 0 16px rgba(170, 130, 230, 0.55); }
+.iw-float.hl-green .iw-original { color: rgba(150, 225, 185, 0.98); text-shadow: 0 0 16px rgba(100, 200, 145, 0.55); }
+.iw-float.hl-red .iw-original { color: rgba(250, 160, 160, 0.98); text-shadow: 0 0 16px rgba(225, 95, 95, 0.55); }
+
+/* Recall: one centered column like the interlinear; clean session stage */
+.recall-workbench { align-items: stretch; }
+.recall-workbench .recall-head,
+.recall-workbench .recall-decks,
+.recall-workbench .recall-editor,
+.recall-workbench .recall-session { width: min(860px, 100%); margin-left: auto; margin-right: auto; }
+.recall-workbench.studying .recall-head { display: none; }
+.recall-deck { transition: border-color 0.15s, background 0.15s; }
+.recall-deck:hover { border-color: rgba(120, 160, 220, 0.28); background: rgba(12, 17, 30, 0.7); }
+.recall-empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  padding: 64px 24px; text-align: center; border: 1px dashed rgba(110, 150, 210, 0.16); border-radius: 14px;
+  margin-top: 8px;
+}
+.recall-empty-title { font-family: "Palatino Linotype", Palatino, Georgia, serif; font-size: 17px; color: rgba(222, 233, 255, 0.8); }
+.recall-empty-sub { font-size: 12.5px; color: rgba(150, 170, 200, 0.55); max-width: 360px; line-height: 1.5; }
+.panel-list .recall-empty { padding: 26px 14px; border: none; margin-top: 0; }
+.panel-list .recall-empty-title { font-size: 14.5px; }
+.panel-list .recall-empty-sub { font-size: 11.5px; }
+.recall-workbench.editing .recall-decks { display: none; }
+.recall-workbench.editing .recall-editor { flex: 1; }
+.recall-workbench.editing .recall-head { display: none; }
+.recall-editor-head { background: linear-gradient(rgba(10, 12, 20, 0.98) 78%, rgba(10, 12, 20, 0)); padding-bottom: 14px; }
+.recall-btn.gold { color: #f2e2b4; border-color: rgba(216, 178, 80, 0.32); background: rgba(210, 175, 90, 0.08); }
+.recall-btn.gold:hover { background: rgba(210, 175, 90, 0.18); }
+.recall-due { color: rgba(226, 196, 120, 0.85); }
