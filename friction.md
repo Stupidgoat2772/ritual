@@ -9,9 +9,7 @@ _(nothing open)_
 _(nothing open)_
 
 #want - everything below this is a want
-- Note-level tag editor (tags are inline `#tag` today).
-- Levi retrieval across multiple notes (explicit ask only, private-aware) and preserving embedded references structurally in the prompt.
-- Highlight embeds (`[[highlight:…]]`) — not implemented; verses, words, notes, notebooks are.
+_(nothing open — inline tags are the tag model; no tag editor needed. Tags usually live on the first line and search reads them anywhere.)_
 
 #questions
 _(nothing open)_
@@ -21,24 +19,19 @@ Notes. Everything is an .md file.
 
 ## Handoff checklist — verified in the browser
 - [x] Continuous markdown notes: write/read, autosave, copy MD, word/char counts
-- [x] Notes in **both** side panels: search, new, list, read **and write** (autosaves to account), Open-in-center
-- [x] Notes picker: searchable, scrollable column under the search bar; narrows as you type
-- [x] Search across notes: string + `#tags`; highlights hidden unless `#highlight` / `#gold|#blue|#violet|#green|#red` / the search-bar chips
-- [x] Clickable scripture refs; routing center→left panel, side→center
-- [x] Verse embeds `[[John 1:1]]` and word embeds `[[H7225]]` (live lexical chip, click for definition)
-- [x] Note links `[[nb:Title]]`; right-click actions (embed / open ref / ask Levi / send to Recall / highlight / copy)
-- [x] Studies: live refs + `[[ref]]` embeds, and text highlights on studies (persist, searchable under `#highlight`, feed Recall)
+- [x] Notes in **both** side panels: search, new, list, read **and write** (autosaves), Open-in-center
+- [x] Notes picker: searchable, scrollable column; narrows as you type
+- [x] Search across notes: string + `#tags`; highlights hidden unless `#highlight` / colors / search-bar chips
+- [x] Clickable refs; routing center→left panel, side→center
+- [x] Embeds: verses `[[John 1:1]]`, words `[[H7225]]`, notes `[[nb:Title]]`, highlights `[[highlight:…]]`
+- [x] Right-click actions (embed / open ref / ask Levi / send to Recall / highlight / copy) + Embed button on any highlight
+- [x] Studies: live refs, `[[ref]]` embeds, highlights on studies (persist, searchable, feed Recall)
 - [x] Highlights are notes: note field on the bar, opens on mark click
-- [x] Privacy: explicit-only Levi; private notes refuse; nothing auto-sent
-- [ ] Note-level tag editor
-- [ ] Multi-note Levi retrieval with exclusions
-- [ ] Highlight embeds; structured (not text) embed refs in Levi prompts
+- [x] Ask Levi across notes: explicit, checkbox selection, private notes disabled/excluded, linked embeds resolved into structured read-only context
+- [x] Privacy: nothing auto-sent; private notes never included (even when linked)
 
 #closed
-- 2026-12-03 — Word embeds: `[[H7225]]` hydrates from Levi into a lemma/translit/gloss chip; click opens the shared word tooltip. Also fixed a false-positive: arbitrary `[[...]]` no longer becomes an empty verse embed — only real references do. Same decoration applies to studies and chat.
-- 2026-12-03 — Side panels editable: Read/Write per panel, autosave, center sync when idle.
-- 2026-12-03 — Search: notes + `#tag`, highlights only on request (`#highlight`, colors, or chips/dots on the bar); highlight results open their note/study/passage.
-- 2026-12-03 — Studies highlightable; refs live; study highlights re-render.
-- 2026-12-03 — Markdown: nested/task lists, strikethrough, code, quotes, rules, tables.
-- 2026-12-03 — Center interlinear selection fixed (chips are divs).
-- 2026-12-03 — Recall end-to-end (SRS + 777), highlights-as-notes, Hebrew direction config.
+- 2026-12-03 — Ask Levi across notes: center-header button opens a note picker (search, checkboxes, private disabled), question field, and sends an explicit structured prompt. Embeds inside notes are resolved into a read-only "Linked context" block (verses quoted, highlights expanded, linked notes pulled one level, private linked notes flagged and skipped). Unchecked notes are exclusions.
+- 2026-12-03 — Highlight embeds: `[[highlight:<id>|ref|Note: title|Study: title]]` renders a color-edged card with ref, text, and note; clicking opens the source. Any highlight's bar has an **Embed** button that copies its embed string.
+- 2026-12-03 — Word embeds `[[H7225]]` hydrate from Levi (lemma/translit/gloss chip → tooltip); arbitrary `[[text]]` no longer mis-renders as a verse embed.
+- 2026-12-03 — Side panels editable; searchable picker; search + highlight filters; studies highlightable; markdown nesting/tasks/strikethrough; center interlinear selection; Recall end-to-end; Hebrew direction config.

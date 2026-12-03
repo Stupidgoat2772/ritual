@@ -1391,6 +1391,8 @@
 
     document.getElementById("nb-mode-write")?.addEventListener("click", () => setNotebookMode("write"));
     document.getElementById("nb-mode-read")?.addEventListener("click", () => setNotebookMode("read"));
+    document.getElementById("nb-doc-ask")?.addEventListener("click", openNotesAsk);
+    bindNotesAsk();
     document.getElementById("nb-doc-copy")?.addEventListener("click", copyNotebookMarkdown);
     document.getElementById("nb-doc-recall")?.addEventListener("click", sendNotebookToRecall);
     document.getElementById("nb-doc-private")?.addEventListener("click", toggleNotebookPrivate);
@@ -1797,6 +1799,8 @@
   // ── Markdown rendering (live, safe) ─────────────────────────
   function inlineMarkdown(text) {
     let s = esc(text);
+    // [[highlight:key]] embeds — key = id, scripture ref, "Note: title", or "Study: title".
+    s = s.replace(/\[\[highlight:([^\]]{1,200})\]\]/gi, (m, key) => highlightEmbedHtml(key) || m);
     // [[H7225]] / [[G3056]] lexical embeds (hydrated live).
     s = s.replace(/\[\[([HG]\d{1,4}[a-z]?)\]\]/g, (m, sn) =>
       `<span class="nb-word" data-word="${sn.toUpperCase()}" role="button" tabindex="0">${sn.toUpperCase()}</span>`);
@@ -1903,6 +1907,43 @@
     return html || '<p class="nb-preview-empty">Nothing written yet. Switch to Write and start.</p>';
   }
 
+  function resolveHighlightEmbed(key) {
+    const norm = String(key || "").trim();
+    if (!norm) return null;
+    const hs = app.highlights || [];
+    return hs.find((h) => h.id === norm)
+      || hs.find((h) => String(h.ref || "") === norm)
+      || hs.find((h) => String(h.ref || "") === `Note: ${norm}`)
+      || hs.find((h) => String(h.ref || "") === `Study: ${norm}`)
+      || null;
+  }
+
+  function highlightEmbedHtml(key) {
+    const h = resolveHighlightEmbed(key);
+    if (!h) return null;
+    const color = h.color || "gold";
+    return `<span class="nb-hl-embed hl-edge-${esc(color)}" data-hl-embed="${esc(h.id)}" role="button" tabindex="0">` +
+      `<span class="nb-hl-embed-ref">${esc(h.ref || "highlight")}</span>` +
+      `<span class="nb-hl-embed-text">${esc((h.text || "").slice(0, 240))}</span>` +
+      (h.note ? `<span class="nb-hl-embed-note">${esc(h.note.slice(0, 200))}</span>` : "") +
+      "</span>";
+  }
+
+  function openHighlightSource(id) {
+    const h = (app.highlights || []).find((x) => x.id === id);
+    if (!h) return;
+    const ref = String(h.ref || "");
+    if (ref.startsWith("Note: ")) {
+      const nb = (app.notebooks || []).find((n) => (n.title || "") === ref.slice(6));
+      if (nb) openNotebook(nb.id); else toast("Note not found");
+     } else if (ref.startsWith("Study: ")) {
+      const meta = (studies.list || []).find((s) => (s.title || "") === ref.slice(7));
+      if (meta) openStudy(meta); else toast("Study not found");
+    } else {
+      openScriptureRef(ref, "center");
+    }
+  }
+
   const WORD_EMBED_CACHE = new Map();
   async function hydrateWordEmbeds(root) {
     if (!root) return;
@@ -1928,6 +1969,129 @@
         (data.kjv ? `<span class="nb-word-gloss">${esc(data.kjv)}</span>` : "");
       el.title = `${sn}${data.def ? " — " + String(data.def).replace(/<[^>]+>/g, "").slice(0, 220) : ""}`;
     });
+  }
+
+  // ── Ask Levi across notes (explicit, private-aware) ─────────
+  let nbAskSelected = new Set();
+
+  function bindNotesAsk() {
+    document.getElementById("nb-ask-close")?.addEventListener("click", () => document.getElementById("nb-ask-modal")?.classList.add("hidden"));
+    document.getElementById("nb-ask-search")?.addEventListener("input", renderNbAskList);
+    document.getElementById("nb-ask-send")?.addEventListener("click", sendNotesAsk);
+    document.getElementById("nb-ask-list")?.addEventListener("change", (e) => {
+      const box = e.target.closest("[data-ask-note]");
+      if (!box) return;
+      if (box.checked) nbAskSelected.add(box.dataset.askNote);
+      else nbAskSelected.delete(box.dataset.askNote);
+      updateNbAskMeta();
+    });
+  }
+
+  function openNotesAsk() {
+    nbAskSelected = new Set();
+    if (app.activeNotebook) nbAskSelected.add(app.activeNotebook);
+    const search = document.getElementById("nb-ask-search");
+    if (search) search.value = "";
+    const modal = document.getElementById("nb-ask-modal");
+    if (modal) modal.classList.remove("hidden");
+    renderNbAskList();
+    document.getElementById("nb-ask-prompt")?.focus();
+  }
+
+  function renderNbAskList() {
+    const el = document.getElementById("nb-ask-list");
+    if (!el) return;
+    const q = String(document.getElementById("nb-ask-search")?.value || "").trim().toLowerCase();
+    const notes = (app.notebooks || []).filter((n) => !q || `${n.title || ""}\n${notebookBody(n)}`.toLowerCase().includes(q));
+    el.innerHTML = notes.length
+      ? notes.map((nb) => {
+          const priv = notebookPrivate(nb);
+          return `<label class="nb-ask-row ${priv ? "private" : ""}">
+            <input type="checkbox" data-ask-note="${esc(nb.id)}" ${nbAskSelected.has(nb.id) && !priv ? "checked" : ""} ${priv ? "disabled" : ""}>
+            <span class="nb-ask-title">${priv ? '<span class="nb-lock">&#128274;</span>' : ""}${esc(nb.title || "Untitled note")}</span>
+            <span class="nb-ask-snippet">${priv ? "private — never sent" : esc(notebookBody(nb).replace(/[#>*_`\[\]]/g, "").replace(/\s+/g, " ").trim().slice(0, 80)) || "empty"}</span>
+          </label>`;
+        }).join("")
+      : '<div class="nb-panel-empty">No notes match.</div>';
+    updateNbAskMeta();
+  }
+
+  function updateNbAskMeta() {
+    const meta = document.getElementById("nb-ask-meta");
+    if (!meta) return;
+    const notes = [...nbAskSelected].map((id) => (app.notebooks || []).find((n) => n.id === id)).filter((n) => n && !notebookPrivate(n));
+    const chars = notes.reduce((n, nb) => n + notebookBody(nb).length, 0);
+    meta.textContent = `${notes.length} note${notes.length === 1 ? "" : "s"} selected · ${chars.toLocaleString()} chars · private excluded`;
+  }
+
+  function collectLinkedContext(notes) {
+    const lines = [], seen = new Set();
+    const add = (line) => { if (!seen.has(line)) { seen.add(line); lines.push(line); } };
+    for (const nb of notes) {
+      const body = notebookBody(nb);
+      for (const m of body.matchAll(/\[\[([^\]]{3,160})\]\]/g)) {
+        const raw = m[1].trim();
+        if (/^highlight:/i.test(raw)) {
+          const h = resolveHighlightEmbed(raw.slice(10).trim());
+          if (h) add(`- Highlight [${h.ref || "—"}]: "${(h.text || "").slice(0, 300)}"${h.note ? ` — ${h.note.slice(0, 200)}` : ""}`);
+        } else if (/^nb:/i.test(raw)) {
+          const title = raw.slice(3).trim();
+          const linked = (app.notebooks || []).find((n) => (n.title || "") === title);
+          if (linked && !notebookPrivate(linked)) add(`- Linked note "${title}": ${notebookBody(linked).slice(0, 800)}`);
+          else if (linked) add(`- Linked note "${title}" is private and was not included.`);
+        } else if (/^[HG]\d/i.test(raw)) {
+          add(`- Lexical embed ${raw.toUpperCase()}`);
+        } else {
+          const p = parseRef(raw);
+          if (p?.book) {
+            const txt = verseTextForRef(raw);
+            if (txt) add(`- ${raw}: "${txt.slice(0, 300)}"`);
+          }
+        }
+      }
+    }
+    return lines;
+  }
+
+  function buildNotesPrompt(notes, question, selection) {
+    const linked = collectLinkedContext(notes);
+    const budget = 24000;
+    const share = Math.max(1200, Math.floor((budget - linked.join("\n").length) / Math.max(1, notes.length)));
+    const blocks = notes.map((nb) => {
+      const body = notebookBody(nb);
+      const excerpt = (selection && selection.trim()) || body.slice(0, share);
+      return `=== NOTE: ${nb.title || "Untitled note"} ===\n${excerpt}${body.length > excerpt.length ? "\n…[truncated]" : ""}\n=== END NOTE ===`;
+    });
+    const q = (question || "").trim() || "Connect these notes and surface what matters.";
+    return [
+      "I am explicitly sharing the notes below with you. Private notes are excluded. Keep the embedded references.",
+      "Embed syntax in the notes: [[John 1:1]] verse, [[H7225]] word, [[nb:Title]] note, [[highlight:…]] highlight. Resolved context follows.",
+      "",
+      blocks.join("\n\n"),
+      linked.length ? "Linked context resolved from embeds (read-only):\n" + linked.join("\n") : "",
+      "",
+      `Question: ${q}`,
+    ].filter(Boolean).join("\n");
+  }
+
+  async function sendNotesAsk() {
+    const notes = [...nbAskSelected]
+      .map((id) => (app.notebooks || []).find((n) => n.id === id))
+      .filter((nb) => nb && !notebookPrivate(nb));
+    if (!notes.length) { toast("Select at least one non-private note"); return; }
+    const question = document.getElementById("nb-ask-prompt")?.value?.trim() || "";
+    const prompt = buildNotesPrompt(notes, question);
+    document.getElementById("nb-ask-modal")?.classList.add("hidden");
+    const right = document.getElementById("read-right");
+    right?.classList.remove("hidden");
+    right?.querySelector('.panel-tab[data-panel="chat"]')?.click();
+    updateEnrichToggle();
+    const cp = chatPanelNodes().find((c) => c.input === "rlevi-input") || chatPanelNodes()[0];
+    const input = document.getElementById(cp.input);
+    if (!input) return;
+    input.value = prompt;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await sendLeviMessage(cp);
   }
 
   function renderNotebookPreview() {
@@ -2112,7 +2276,7 @@
     const body = document.getElementById("nb-doc-editor")?.value || notebookBody(nb);
     const text = (selection || body).trim().slice(0, 4000);
     if (!text) { toast("Nothing to ask about"); return; }
-    const prompt = `From my notebook “${nb.title || "Untitled"}”${selection ? " (selected passage)" : ""}:\n\n${text}\n\nWhat should I notice here?`;
+    const prompt = buildNotesPrompt([nb], "What should I notice here?", selection || "");
     openLeviWithPrompt(prompt);
   }
 
@@ -2310,6 +2474,14 @@
       </div>`;
     }).join("");
   }
+
+  // Highlight embeds open their source (note/study/passage).
+  document.addEventListener("click", (e) => {
+    const el = e.target.closest(".nb-hl-embed");
+    if (!el) return;
+    e.stopPropagation();
+    openHighlightSource(el.dataset.hlEmbed);
+  });
 
   // Lexical embeds open the shared word tooltip.
   document.addEventListener("click", (e) => {
@@ -3613,6 +3785,7 @@
     const hl = hlEditId ? hlById(hlEditId) : null;
     bar.querySelectorAll(".hl-swatch").forEach((s) => s.classList.toggle("active", !!hl && s.dataset.color === hl.color));
     document.getElementById("hl-delete")?.classList.toggle("hidden", !hl);
+    document.getElementById("hl-embed")?.classList.toggle("hidden", !hl);
     const tagsInp = document.getElementById("hl-tags");
     if (hl && tagsInp.dataset.editing !== hl.id) {
       tagsInp.value = (hl.tags || []).join(", ");
@@ -3758,6 +3931,12 @@
       tagsInp.addEventListener("keydown", (e) => { if (e.key === "Enter") { saveTags(); hideHighlightBar(); } });
       tagsInp.addEventListener("blur", saveTags);
     }
+    document.getElementById("hl-embed")?.addEventListener("click", async () => {
+      if (!hlEditId) return;
+      const md = `[[highlight:${hlEditId}]]`;
+      try { await navigator.clipboard.writeText(md); toast("Highlight embed copied"); }
+      catch { fallbackCopy(md); toast("Highlight embed copied"); }
+    });
     document.getElementById("hl-dismiss")?.addEventListener("click", hideHighlightBar);
     // Click an existing highlight mark to edit it. Delegated on document
     // because #verse-list is rebuilt on every chapter render (a listener on
@@ -4331,7 +4510,8 @@
     const refRe = new RegExp(`\\b(${names.join("|")})\\s+(\\d{1,3}):(\\d{1,3})(?:-(\\d{1,3}))?\\b`, "gi");
     return html.split(/(<[^>]+>)/g).map((seg) => {
       if (seg.startsWith("<")) return seg;
-      let out = seg.replace(/\[\[([HG]\d{1,4}[a-z]?)\]\]/g, (m, sn) =>
+      let out = seg.replace(/\[\[highlight:([^\]]{1,200})\]\]/gi, (m, key) => highlightEmbedHtml(key) || m);
+      out = out.replace(/\[\[([HG]\d{1,4}[a-z]?)\]\]/g, (m, sn) =>
         `<span class="nb-word" data-word="${sn.toUpperCase()}" role="button" tabindex="0">${sn.toUpperCase()}</span>`);
       out = out.replace(/\[\[([^\]]{3,80})\]\]/g, (m, ref) => {
         const p = parseRef(ref);

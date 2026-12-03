@@ -8,7 +8,7 @@
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
     <link rel="preload" as="image" href="media/levi-seraph.png?v=20261126">
     <link rel="manifest" href="manifest.webmanifest">
-    <link rel="stylesheet" href="style.css?v=20261203h">
+    <link rel="stylesheet" href="style.css?v=20261203i">
   </head>
   <body class="panel-closed">
 
@@ -298,6 +298,7 @@
                   <button id="nb-mode-read" class="nb-mode-btn" type="button">Read</button>
                 </div>
                 <button id="nb-doc-private" class="nb-action-btn nb-private-btn" type="button" title="Private notebooks are never sent to Levi">Private</button>
+                <button id="nb-doc-ask" class="nb-action-btn" type="button" title="Ask Levi across your notes">Ask Levi</button>
                 <button id="nb-doc-recall" class="nb-action-btn" type="button" title="Save this notebook to Recall">To Recall</button>
                 <button id="nb-doc-copy" class="nb-action-btn" type="button">Copy MD</button>
                 <button id="nb-doc-delete" class="nb-action-btn danger" type="button">Delete</button>
@@ -462,10 +463,28 @@
         <input id="hl-tags" class="hl-tags" type="text" placeholder="tags (comma separated)" aria-label="Highlight tags" spellcheck="false">
         <button type="button" id="hl-ask" class="hl-btn hl-ask" title="Ask Levi about this passage">Ask Levi</button>
         <button type="button" id="hl-copy" class="hl-btn" title="Copy selection">Copy</button>
+        <button type="button" id="hl-embed" class="hl-btn hidden" title="Copy as a highlight embed">Embed</button>
         <button type="button" id="hl-delete" class="hl-btn hl-delete hidden" title="Remove highlight">Delete</button>
         <button type="button" id="hl-dismiss" class="hl-btn hl-dismiss" aria-label="Dismiss">&#215;</button>
       </div>
       <textarea id="hl-note" class="hl-note hidden" rows="2" placeholder="Note — clicks back here any time" aria-label="Highlight note" spellcheck="false"></textarea>
+    </div>
+    <div id="nb-ask-modal" class="auth-modal hidden">
+      <div class="auth-card nb-ask-card">
+        <div class="auth-head">
+          <span class="auth-title">Ask Levi across notes</span>
+          <button id="nb-ask-close" class="auth-close" type="button" aria-label="Close">&times;</button>
+        </div>
+        <div class="auth-body nb-ask-body">
+          <input id="nb-ask-search" class="panel-search-input" type="text" placeholder="Filter notes…" autocomplete="off" spellcheck="false">
+          <div id="nb-ask-list" class="nb-ask-list"></div>
+          <textarea id="nb-ask-prompt" class="nb-ask-prompt" rows="3" placeholder="What should Levi look for across these notes?" spellcheck="false"></textarea>
+          <div class="nb-ask-foot">
+            <span id="nb-ask-meta" class="nb-ask-meta"></span>
+            <button id="nb-ask-send" class="auth-btn primary" type="button">Ask Levi</button>
+          </div>
+        </div>
+      </div>
     </div>
     <div id="nb-ctx" class="nb-ctx hidden" role="menu" aria-label="Notebook actions">
       <button type="button" data-nb-ctx="embed">Embed verse</button>
@@ -500,7 +519,7 @@
     <script src="powersync-config.js?v=20261124e"></script>
     <script src="powersync.js?v=20261203e"></script>
     <script src="data-layer.js?v=20261203e"></script>
-    <script src="ritual.js?v=20261203h"></script>
+    <script src="ritual.js?v=20261203i"></script>
     <div id="memorial" class="memorial">In loving memory of Levi Graham</div>
   </body>
 </html>
