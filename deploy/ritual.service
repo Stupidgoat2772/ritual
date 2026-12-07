@@ -1,0 +1,13 @@
+[Unit]
+Description=Ritual Bible study client
+After=network-online.target
+
+[Service]
+ExecStartPre=/bin/bash /home/damian/apps/decrypt-env.sh
+EnvironmentFile=/run/levi/env
+WorkingDirectory=/home/damian/apps/ritual
+ExecStartPre=/bin/bash -c "npm ci && npm run build"
+Environment=PORT=7475
+ExecStart=/usr/bin/npm start
+Restart=always
+RestartSec=3

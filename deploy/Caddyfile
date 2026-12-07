@@ -1,0 +1,10 @@
+# Public doors (Caddy on the VPS; NUC reached over Tailscale)
+ritual-levi.com, www.ritual-levi.com {
+    reverse_proxy 100.99.198.12:7475
+}
+relay.ritual-levi.com {
+    reverse_proxy 100.99.198.12:8787
+}
+api.ritual-levi.com {
+    reverse_proxy 100.99.198.12:8777
+}
